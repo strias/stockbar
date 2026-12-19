@@ -7,7 +7,8 @@ Stock prices and charts in the macOS menu bar. One Swift file, no dependencies, 
 - The menu bar shows your first ticker and its change today.
 - Click it for a panel with every ticker, a small chart of its day (the dashed line is the close before), its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
 - Click a row to open its chart. Switch between 1D, 5D, 1M, 6M, YTD, 1Y and 5Y. Hover to read the price at any point.
-- Add your own price lines and dated events to each chart. Dividends show automatically.
+- Add your own price lines, in five colors, and dated events to each chart. Dividends show automatically.
+- Change everything in a Settings window, with a ticker search. No need to edit a file.
 - Get a macOS notification when a price crosses a level, or when a stock moves a lot in one day.
 - Stocks, ETFs, mutual funds, indices, crypto and currencies: any symbol that Yahoo Finance knows.
 
@@ -34,7 +35,9 @@ To remove it: untick **Open at login** in the gear menu, quit it, and delete the
 
 ## Configure
 
-Open the gear menu in the panel and click **Settings…** (⌘,). There you can find and add tickers, drag them into order, and give each one price lines, events and alerts. The General tab has the columns, the refresh time and the chart range. Each change saves at once.
+Open the gear menu in the panel and click **Settings…** (⌘,). There you can find and add tickers, drag them into order, and give each one price lines, events and alerts. The General tab has the columns, the refresh time and the default chart range. Each change saves at once.
+
+<p align="center"><img src="docs/settings.png" width="560" alt="The Settings window with the ticker list and the price lines, events and alerts of AAPL"></p>
 
 The settings live in a plain file, `~/Library/Application Support/stockbar/config.yaml`. To edit it by hand, click **Edit config file…** in the gear menu. The app reads it again at each refresh, so there is no restart. The Settings window writes the whole file again, so comments you add by hand go. If the file has an error, the window shows it and changes nothing until you correct it.
 
