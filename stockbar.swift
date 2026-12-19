@@ -121,6 +121,7 @@ final class Store: ObservableObject {
     @Published var config = Config()
     @Published var quotes: [String: Quote] = [:]
     @Published var charts: [String: Quote] = [:]  // key "symbol|range"
+    @Published var failed: Set<String> = []       // chart keys with no answer and no older chart
     @Published var expanded: String?
     @Published var range = ""
     @Published var updated: Date?
@@ -141,14 +142,19 @@ final class Store: ObservableObject {
                 }
             }
         }
-        loadChart(force: true)
+        loadChart()
     }
 
-    func loadChart(force: Bool = false) {
+    // Always asks again: a kept chart shows at once, and the new one replaces it.
+    func loadChart() {
         guard let t = expanded, let r = ranges.first(where: { $0.code == range }) else { return }
         let key = "\(t)|\(r.code)"
-        if charts[key] != nil && !force { return }
-        fetch(t, r.code, r.interval) { q in DispatchQueue.main.async { if let q { self.charts[key] = q } } }
+        failed.remove(key)
+        fetch(t, r.code, r.interval) { q in
+            DispatchQueue.main.async {
+                if let q { self.charts[key] = q } else if self.charts[key] == nil { self.failed.insert(key) }
+            }
+        }
     }
 }
 
@@ -258,10 +264,17 @@ struct RowView: View {
             }
             .buttonStyle(.plain)
             if open {
-                if let c = store.charts["\(symbol)|\(store.range)"] {
+                let key = "\(symbol)|\(store.range)"
+                if let c = store.charts[key], c.points.count >= 2 {
                     ChartView(q: c, range: store.range)
                 } else {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: 186)
+                    Group {
+                        // A mutual fund has one price a day, and a line needs two points.
+                        if store.charts[key] != nil { Text("One price a day. Use 5D or longer.") }
+                        else if store.failed.contains(key) { Text("No data. Click Refresh.") }
+                        else { ProgressView().controlSize(.small) }
+                    }
+                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity).frame(height: 186)
                 }
                 HStack(spacing: 4) {
                     ForEach(ranges, id: \.code) { r in
@@ -354,7 +367,8 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func toggle() {
         guard let b = item.button else { return }
         if popover.isShown { popover.performClose(nil); return }
-        tick()
+        // Quick open and close must not send all the requests again: Yahoo can refuse a busy address.
+        if store.updated.map({ Date().timeIntervalSince($0) > 15 }) ?? true { tick() }
         NSApp.activate(ignoringOtherApps: true)  // without this, a click outside does not close the panel
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
     }

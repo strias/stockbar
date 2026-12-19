@@ -29,6 +29,7 @@ install: build
 	  '  <key>RunAtLoad</key><true/>' \
 	  '  <key>LimitLoadToSessionType</key><string>Aqua</string>' \
 	  '</dict></plist>' > $(PLIST)
+	plutil -lint $(PLIST)  # a folder name with & or < makes the file invalid
 	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
 	sleep 2
 	launchctl bootstrap $(DOMAIN) $(PLIST)
