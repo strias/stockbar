@@ -747,7 +747,8 @@ struct SettingsMenu: View {
             Button("Edit config…") {
                 _ = loadConfig()  // writes the example file if there is none
                 // TextEdit by name: the default program for a .yaml file can be Xcode or nothing.
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-e", configFile.path]; try? p.run()
+                let c = NSWorkspace.OpenConfiguration(); c.activates = true
+                NSWorkspace.shared.open([configFile], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: c)
             }
             Divider()
             Toggle("Open at login", isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { on in
@@ -849,6 +850,8 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         if store.updated.map({ Date().timeIntervalSince($0) > 15 }) ?? true { tick() }
         NSApp.activate(ignoringOtherApps: true)  // without this, a click outside does not close the panel
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        // macOS 14 can activate the app late; a panel that is not the key window uses the first click only to become key.
+        popover.contentViewController?.view.window?.makeKey()
     }
 }
 
