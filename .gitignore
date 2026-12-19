@@ -1,9 +1,7 @@
-stockbar
+stockbar.app/
 stockbar.new
-# your own ticker list stays on your machine
-config.yaml
+dist/
 .DS_Store
-# a --snapshot picture shows your tickers
+# a --snapshot picture can show your tickers
 *.png
 !docs/screenshot.png
-dist/
