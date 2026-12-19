@@ -1196,8 +1196,14 @@ func showSettings(_ store: Store) {
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in m.saveNow() }
         settingsWindow = w
     }
-    NSApp.activate(ignoringOtherApps: true)
-    settingsWindow?.makeKeyAndOrderFront(nil)
+    // From the gear menu: close the panel, and wait until the menu is gone. macOS 14 can refuse or
+    // delay the activation of a menu bar app, so orderFrontRegardless puts the window in front anyway.
+    (NSApp.delegate as? App)?.popover.performClose(nil)
+    DispatchQueue.main.async {
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+        settingsWindow?.orderFrontRegardless()
+    }
 }
 
 // A menu bar app has no menu bar of its own, so text fields get no ⌘C, ⌘V, ⌘A or ⌘W without this menu.
