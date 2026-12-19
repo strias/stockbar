@@ -1,0 +1,5 @@
+stockbar
+stockbar.new
+# your own ticker list stays on your machine
+config.yaml
+.DS_Store
