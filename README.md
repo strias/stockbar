@@ -5,7 +5,7 @@ Stock prices and charts in the macOS menu bar. One Swift file, no dependencies, 
 <p align="center"><img src="docs/screenshot.png" width="380" alt="The stockbar panel with a one-year chart open"></p>
 
 - The menu bar shows your first ticker and its change today.
-- Click it for a panel with every ticker, its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
+- Click it for a panel with every ticker, a small chart of its day (the dashed line is the close before), its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
 - Click a row to open its chart. Switch between 1D, 5D, 1M, 6M, YTD, 1Y and 5Y. Hover to read the price at any point.
 - Add your own price lines and dated events to each chart. Dividends show automatically.
 - Get a macOS notification when a price crosses a level, or when a stock moves a lot in one day.

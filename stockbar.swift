@@ -327,6 +327,7 @@ final class Store: ObservableObject {
     @Published var config = Config()
     @Published var quotes: [String: Quote] = [:]  // daily closes, long enough for every column
     @Published var charts: [String: Quote] = [:]  // key "symbol|range"
+    @Published var sparks: [String: Quote] = [:]  // the 1D chart of each row (5-minute points)
     @Published var failed: Set<String> = []       // chart keys with no answer and no older chart
     @Published var expanded: String?
     @Published var range = ""
@@ -363,6 +364,7 @@ final class Store: ObservableObject {
                     self.checkAlerts(t, q)
                 }
             }
+            fetch(t, "1d", "5m") { q in DispatchQueue.main.async { if let q { self.sparks[t] = q } } }
         }
     }
 
@@ -528,6 +530,36 @@ struct ChartView: View {
     }
 }
 
+// The mini 1D chart of a row: the day's line and a dashed line at the close before.
+// A fund has one price a day, so it gets an empty space of the same size.
+let sparkWidth: CGFloat = 64
+
+struct Sparkline: View {
+    let q: Quote?
+
+    var body: some View {
+        if let q, q.points.count >= 2 {
+            let ps = q.points.map(\.p), lo = min(ps.min()!, q.base), hi = max(ps.max()!, q.base)
+            let c = tone(q.price - q.base)
+            // A plain path, not Swift Charts: at this size Charts drew the line outside its box.
+            GeometryReader { g in
+                let x = { (i: Int) in g.size.width * CGFloat(i) / CGFloat(ps.count - 1) }
+                let y = { (v: Double) in g.size.height * CGFloat(hi > lo ? (hi - v) / (hi - lo) : 0.5) }
+                let line = Path { p in for (i, v) in ps.enumerated() { i == 0 ? p.move(to: CGPoint(x: x(i), y: y(v))) : p.addLine(to: CGPoint(x: x(i), y: y(v))) } }
+                var area = line
+                let _ = { area.addLine(to: CGPoint(x: g.size.width, y: g.size.height)); area.addLine(to: CGPoint(x: 0, y: g.size.height)); area.closeSubpath() }()
+                area.fill(.linearGradient(colors: [c.opacity(0.3), c.opacity(0)], startPoint: .top, endPoint: .bottom))
+                Path { p in p.move(to: CGPoint(x: 0, y: y(q.base))); p.addLine(to: CGPoint(x: g.size.width, y: y(q.base))) }
+                    .stroke(.secondary, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                line.stroke(c, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+            }
+            .frame(width: sparkWidth, height: 26)
+        } else {
+            Color.clear.frame(width: sparkWidth, height: 26)
+        }
+    }
+}
+
 // The widths of the columns, shared by the header and the rows so they line up.
 let priceWidth: CGFloat = 76, pctWidth: CGFloat = 66, columnGap: CGFloat = 6
 
@@ -560,6 +592,7 @@ struct RowView: View {
                         Text(q?.name ?? "…").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
+                    Sparkline(q: store.sparks[symbol])
                     HStack(spacing: columnGap) {
                         if let q {
                             // No cents from 100,000 up (BRK-A), so the price fits its column; a shrink setting also shrank 120.46.
@@ -671,7 +704,7 @@ struct PanelView: View {
                 Text(e).font(.caption).foregroundStyle(downColor).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8)
             }
         }
-        .frame(width: 290 + CGFloat(store.config.columns.count) * (pctWidth + columnGap))  // wider for each column
+        .frame(width: 290 + sparkWidth + 10 + CGFloat(store.config.columns.count) * (pctWidth + columnGap))  // wider for each column
         .background(Color(red: 0.07, green: 0.07, blue: 0.09))
         .environment(\.colorScheme, .dark)  // the panel is always dark, also in --snapshot
     }
@@ -942,7 +975,10 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     let store = Store()
     store.config = loadConfig()
     store.range = args.count > i + 2 ? args[i + 2] : store.config.range
-    for t in store.symbols { store.quotes[t] = wait({ fetch(t, quoteRange(store.config.columns), "1d", done: $0) }) }
+    for t in store.symbols {
+        store.quotes[t] = wait({ fetch(t, quoteRange(store.config.columns), "1d", done: $0) })
+        store.sparks[t] = wait({ fetch(t, "1d", "5m", done: $0) })
+    }
     store.updated = Date()
     if let t = store.symbols.first, let r = ranges.first(where: { $0.code == store.range }) {
         store.expanded = t
