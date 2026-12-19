@@ -159,12 +159,16 @@ struct Config {
     var error: String?
 }
 
+func isTicker(_ v: String) -> Bool {
+    let ok = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-^=")
+    return !v.isEmpty && v.count <= 12 && v.unicodeScalars.allSatisfy(ok.contains)
+}
+
 // shortcut: reads only the YAML this file uses (top-level "key: value", the "tickers:" list, and
 // lines/events/alerts lists under a ticker); change to a real YAML library when it needs more.
 func parseConfig(_ text: String) -> Config {
     var c = Config()
     var inTickers = false, itemIndent = -1, sub = "", cur = -1  // cur = the ticker that gets the sub-items
-    let ok = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-^=")
     for (n, full) in text.components(separatedBy: .newlines).enumerated() {
         let raw = full.components(separatedBy: "#").first ?? ""
         let line = raw.trimmingCharacters(in: .whitespaces)
@@ -180,7 +184,7 @@ func parseConfig(_ text: String) -> Config {
             if indent <= itemIndent {  // a ticker: "- NVDA", or "- NVDA:" with a block under it
                 if v.hasSuffix(":") { v = clean(v.dropLast()) }
                 v = v.uppercased()
-                guard !v.isEmpty, v.count <= 12, v.unicodeScalars.allSatisfy(ok.contains) else { return fail("\"\(v)\" is not a ticker") }
+                guard isTicker(v) else { return fail("\"\(v)\" is not a ticker") }
                 if let k = c.tickers.firstIndex(where: { $0.symbol == v }) { cur = k } else { c.tickers.append(Ticker(symbol: v)); cur = c.tickers.count - 1 }
                 sub = ""
                 continue
@@ -323,9 +327,11 @@ func loadConfig() -> Config {
             try? exampleConfig.write(to: configFile, atomically: true, encoding: .utf8)
         }
     }
-    guard let text = try? String(contentsOf: configFile, encoding: .utf8) else {
-        return Config(error: "cannot read \(configFile.path)")
-    }
+    return readConfig(configFile)
+}
+
+func readConfig(_ file: URL) -> Config {
+    guard let text = try? String(contentsOf: file, encoding: .utf8) else { return Config(error: "cannot read \(file.path)") }
     return parseConfig(text)
 }
 
@@ -436,6 +442,45 @@ final class Store: ObservableObject {
             if fire { onAlert(alertTitle(t, r, q), String(format: "Now %.2f, %+.2f%% today", q.price, q.day)) }
         }
         UserDefaults.standard.set(states, forKey: "alerts")
+    }
+}
+
+// The data of the Settings window. Each change of `config` writes the file 0.6 s after the last
+// change, so typing a label does not write the file and call Yahoo on each key.
+final class SettingsModel: ObservableObject {
+    let file: URL
+    @Published var config = Config() { didSet { if !loading { changed() } } }
+    @Published var error: String?  // the file cannot be read: nothing is written until it is correct
+    var onSaved: () -> Void = {}
+    private var timer: Timer?
+    private var loading = false
+
+    init(file: URL = configFile) { self.file = file; reload() }
+
+    func reload() {
+        if timer != nil { saveNow() }  // a change that waits goes to the file first
+        let c = file == configFile ? loadConfig() : readConfig(file)
+        loading = true; config = c; loading = false
+        error = c.error
+    }
+
+    func changed() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.saveNow() }
+    }
+
+    func saveNow() {
+        timer?.invalidate(); timer = nil
+        guard error == nil else { return }
+        do { try configText(config).write(to: file, atomically: true, encoding: .utf8) }
+        catch { self.error = "cannot write \(file.path): \(error.localizedDescription)"; return }
+        onSaved()
+    }
+
+    func add(_ symbol: String) {
+        let v = symbol.uppercased().trimmingCharacters(in: .whitespaces)
+        guard isTicker(v), !config.tickers.contains(where: { $0.symbol == v }) else { return }
+        config.tickers.append(Ticker(symbol: v))
     }
 }
 
@@ -963,6 +1008,24 @@ if args.contains("--check") {
     precondition(parseConfig(configText(hash)).tickers[0].lines[0].label == "lot no.2 next", "a # or a new line in a label")
     let ex = configText(parseConfig(exampleConfig))
     precondition(configText(parseConfig(ex)) == ex && parseConfig(ex).tickers.count == 5, "example round trip")
+
+    // The settings model: many quick changes give one write; a file with an error is not written.
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("stockbar-test-\(getpid()).yaml")
+    try! "tickers:\n  - VOO\n".write(to: tmp, atomically: true, encoding: .utf8)
+    let m = SettingsModel(file: tmp)
+    var saves = 0
+    m.onSaved = { saves += 1 }
+    m.add("orcl"); m.add("ORCL"); m.add("no good!"); m.config.refresh = 60
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+    let saved = parseConfig(try! String(contentsOf: tmp, encoding: .utf8))
+    precondition(saves == 1 && saved.tickers.map(\.symbol) == ["VOO", "ORCL"] && saved.refresh == 60, "the model saves once")
+    try! "tickers:\n  - VOO\nbad\n".write(to: tmp, atomically: true, encoding: .utf8)
+    m.reload()
+    let before = try! Data(contentsOf: tmp)
+    m.config.refresh = 90
+    m.saveNow()
+    precondition(m.error != nil && (try! Data(contentsOf: tmp)) == before, "a file with an error is not written")
+    try? FileManager.default.removeItem(at: tmp)
     precondition(parseConfig("columns: ytd, 1D\n").columns == ["YTD", "1D"] && parseConfig("").columns == ["1D", "1M", "6M"], "columns")
     precondition(parseConfig("columns: 1D, 1M, 6M, 1Y\n").error != nil && parseConfig("columns: 2W\n").error != nil && parseConfig("columns: 1D, 1D\n").error != nil, "bad columns")
     precondition(quoteRange(["1D"]) == "1mo" && quoteRange(["6M", "1D"]) == "1y" && quoteRange(["1Y"]) == "2y", "quote range")
