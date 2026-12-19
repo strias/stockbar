@@ -154,6 +154,13 @@ struct Line { var price: Double; var label: String; var color = "yellow" }
 // The colors a price line can have. In the file the color ends the label: "- 150 sell above (red)".
 let lineColorNames = ["yellow", "red", "green", "blue", "purple"]
 
+// A color word in parentheses at the end of a label: its range and the color.
+func endColor(_ s: String) -> (Range<String.Index>, String)? {
+    guard let r = s.range(of: #"(^|\s)\(([A-Za-z]+)\)$"#, options: .regularExpression) else { return nil }
+    let w = s[r].trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased()
+    return lineColorNames.contains(w) ? (r, w) : nil
+}
+
 // The shortest exact text of a number: 150, 863237.5, 0.25 (%g writes 863238).
 func num(_ x: Double) -> String { x == x.rounded() && abs(x) < 1e15 ? String(Int(x)) : "\(x)" }
 
@@ -228,8 +235,7 @@ func parseConfig(_ text: String) -> Config {
                 guard let p = Double(parts[0].replacingOccurrences(of: "$", with: "").replacingOccurrences(of: ",", with: "")), p > 0
                 else { return fail("a line needs a price first, like \"- 150 cost basis\"") }
                 var label = rest, color = "yellow"
-                if let r = rest.range(of: #"(^|\s)\(([A-Za-z]+)\)$"#, options: .regularExpression),
-                   case let w = rest[r].trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased(), lineColorNames.contains(w) {
+                if let (r, w) = endColor(rest) {
                     color = w
                     label = rest[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
                 }
@@ -281,6 +287,12 @@ func parseConfig(_ text: String) -> Config {
     return c
 }
 
+// The color at the end of a line in the file. Yellow is the default, so it is written only when the
+// label itself ends like a color, "sell (red)": else the reader takes that word as the color.
+func colorTail(_ l: Line) -> String {
+    l.color != "yellow" || endColor(l.label) != nil ? " (\(l.color))" : ""
+}
+
 // The inverse of parseConfig: the Settings window writes the whole file with it.
 func configText(_ c: Config) -> String {
     // The reader cuts a line at "#" and strips quotes at the ends, so a label must not hold them.
@@ -300,7 +312,7 @@ func configText(_ c: Config) -> String {
     for t in c.tickers {
         if t.lines.isEmpty && t.events.isEmpty && t.alerts.isEmpty { o += "  - \(t.symbol)\n"; continue }
         o += "  - \(t.symbol):\n"
-        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), String($0.label.prefix(200)) + ($0.color == "yellow" ? "" : " (\($0.color))")) }.joined() }
+        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), String($0.label.prefix(200)) + colorTail($0)) }.joined() }
         if !t.events.isEmpty { o += "      events:\n" + t.events.map { item(dayFormat.string(from: $0.t), $0.label) }.joined() }
         if !t.alerts.isEmpty { o += "      alerts:\n" + t.alerts.map { item($0.text, "") }.joined() }
     }
@@ -380,7 +392,7 @@ func alertCheck(_ r: Rule, price: Double, day: Double, today: String, state: Str
     case .above(let x), .below(let x):
         let now: Bool
         if case .above = r { now = price >= x } else { now = price <= x }
-        return (now && state != "1", now ? "1" : "0")
+        return (now && state == "0", now ? "1" : "0")  // a cross only: a new rule that is already true does not notify
     case .move(let x):
         return abs(day) >= x && state != today ? (true, today) : (false, state)
     }
@@ -1086,6 +1098,7 @@ struct TickersTab: View {
     @State private var selected: String? = settingsArgs.first { $0 != "general" }
     @State private var query = ""
     @State private var found: [Found] = []
+    @State private var foundFor = ""  // the query that `found` answers
     @State private var pending: DispatchWorkItem?
 
     var body: some View {
@@ -1095,7 +1108,8 @@ struct TickersTab: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Add a ticker: name or symbol", text: $query)
                         .textFieldStyle(.plain)
-                        .onSubmit { add(found.first?.symbol ?? query) }
+                        // Return adds the first result of this query; with no answer yet it waits (no "ORACLE" ticker).
+                        .onSubmit { if foundFor == query, let f = found.first { add(f.symbol) } }
                         .onChange(of: query) { _, q in find(q) }
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain)
@@ -1178,7 +1192,7 @@ struct TickersTab: View {
     func find(_ q: String) {
         pending?.cancel()
         guard !q.trimmingCharacters(in: .whitespaces).isEmpty else { found = []; return }
-        let w = DispatchWorkItem { search(q) { r in DispatchQueue.main.async { if q == query { found = r } } } }
+        let w = DispatchWorkItem { search(q) { r in DispatchQueue.main.async { if q == query { found = r; foundFor = q } } } }
         pending = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)  // after the last key, not on each key
     }
@@ -1224,7 +1238,9 @@ struct TickerDetail: View {
                             let ln = at(\.lines, i, Line(price: 1, label: ""))
                             Menu {
                                 ForEach(lineColorNames, id: \.self) { c in
-                                    Button { ln.wrappedValue.color = c } label: { Label(c.capitalized, systemImage: ln.wrappedValue.color == c ? "checkmark.circle.fill" : "circle.fill") }
+                                    Toggle(isOn: Binding(get: { ln.wrappedValue.color == c }, set: { if $0 { ln.wrappedValue.color = c } })) {
+                                        Label { Text(c.capitalized) } icon: { Image(nsImage: dot(c)) }
+                                    }
                                 }
                             } label: { Image(nsImage: dot(ln.wrappedValue.color)) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Line color")
@@ -1419,6 +1435,10 @@ if args.contains("--check") {
     precondition(col.error == nil && col.tickers[0].lines.map(\.color) == ["red", "yellow", "blue", "yellow"]
         && col.tickers[0].lines.map(\.label) == ["sell above", "buy", "", "tip (pink)"], "line colors read")
     precondition(configText(parseConfig(configText(col))) == configText(col) && configText(col).contains("- 150 sell above (red)\n") && configText(col).contains("- 100 (blue)\n"), "line colors written")
+    // A yellow label that ends like a color stays a label.
+    var lit = Config(); lit.tickers = [Ticker(symbol: "A", lines: [Line(price: 1, label: "sell (red)")])]
+    let back = parseConfig(configText(lit)).tickers[0].lines[0]
+    precondition(back.label == "sell (red)" && back.color == "yellow", "a label that ends like a color")
     var hash = Config(); hash.tickers = [Ticker(symbol: "A", lines: [Line(price: 1, label: "lot #2\nnext")])]
     precondition(parseConfig(configText(hash)).tickers[0].lines[0].label == "lot no.2 next", "a # or a new line in a label")
     let ex = configText(parseConfig(exampleConfig))
@@ -1466,7 +1486,10 @@ if args.contains("--check") {
     (f, s) = alertCheck(.above(150), price: 155, day: 0, today: "d1", state: s); precondition(!f, "not again while above")
     (f, s) = alertCheck(.above(150), price: 149, day: 0, today: "d1", state: s); precondition(!f && s == "0", "re-arms below")
     (f, s) = alertCheck(.above(150), price: 150, day: 0, today: "d1", state: s); precondition(f, "fires again after a re-arm")
-    precondition(alertCheck(.below(100), price: 90, day: 0, today: "d1", state: nil).fire, "no state yet and true: fires once")
+    // A new rule that is already true (an alert "above 5" made from "move 5") only saves its state: it notifies on a cross.
+    (f, s) = alertCheck(.below(100), price: 90, day: 0, today: "d1", state: nil); precondition(!f && s == "1", "no state yet: no notification")
+    (f, s) = alertCheck(.below(100), price: 101, day: 0, today: "d1", state: s); precondition(!f && s == "0")
+    (f, s) = alertCheck(.below(100), price: 99, day: 0, today: "d1", state: s); precondition(f, "then it notifies on the cross")
     (f, s) = alertCheck(.move(5), price: 1, day: -5.2, today: "d1", state: nil); precondition(f && s == "d1")
     (f, s) = alertCheck(.move(5), price: 1, day: 6, today: "d1", state: s); precondition(!f, "once a day")
     (f, s) = alertCheck(.move(5), price: 1, day: 1, today: "d2", state: s); precondition(!f && s == "d1")
