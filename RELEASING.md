@@ -1,0 +1,16 @@
+# Releasing stockbar
+
+A release is all of these steps, not only the GitHub release. Do them in this order.
+
+1. **Version.** Set `CFBundleShortVersionString` (for example 1.3.0) and increase `CFBundleVersion` by 1 in `Info.plist`.
+2. **Check.** Run `make check`. It must print `self-check ok`. Run `swiftc -O stockbar.swift -o /tmp/sb` and look for warnings.
+3. **Screenshots.** If the look changed, draw new ones from a neutral config (no personal tickers):
+   - `docs/screenshot.png`: `STOCKBAR_CONFIG=<neutral.yaml> stockbar.app/Contents/MacOS/stockbar --snapshot docs/screenshot.png 1y`
+   - `docs/settings.png`: start with `--settings AAPL`, then capture the window.
+4. **README.** Describe every new feature and every changed behavior. Update the example config if the file format changed.
+5. **Build.** Run `make dist`. Check `lipo -archs dist/stockbar.app/Contents/MacOS/stockbar` (x86_64 arm64) and the version in `dist/stockbar.app/Contents/Info.plist`. Do not run the Intel part with Rosetta.
+6. **Commit and tag.** Commit on `main`, push, and check `git merge-base --is-ancestor HEAD origin/main`. Then tag `vX.Y.Z` and push the tag.
+7. **GitHub release.** `gh release create vX.Y.Z dist/stockbar.dmg dist/stockbar-macos.zip dist/SHA256SUMS`. The notes list what is new, how to install or update, and the SHA-256 of both files.
+8. **Verify the release.** Download the three files from the release and run `shasum -a 256 -c SHA256SUMS`. Both files must say OK.
+9. **Web page.** Update santiagotrias.com/stockbar (its own repo, `site/stockbar/`): the version and size line, the features, the screenshots, and any install or update note. Deploy it, open the live page to check the version, and commit the site repo.
+10. **Local app.** Restart the app from the new build, so the running app is the released version.
