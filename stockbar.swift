@@ -602,7 +602,8 @@ struct PanelView: View {
             HStack {
                 Text("Stocks").font(.headline)
                 Spacer()
-                if let u = store.updated { Text("updated " + stamp(u, "HH:mm:ss")).font(.caption2).foregroundStyle(.secondary) }
+                if let u = store.updated { Text("updated " + stamp(u, "HH:mm")).font(.caption2).foregroundStyle(.secondary) }
+                SettingsMenu(store: store)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             ForEach(store.symbols, id: \.self) { t in
@@ -613,21 +614,6 @@ struct PanelView: View {
                 Divider().opacity(0.4)
                 Text(e).font(.caption).foregroundStyle(downColor).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8)
             }
-            Divider().opacity(0.4)
-            HStack(spacing: 16) {
-                Button("Refresh") { store.refresh() }
-                Button("Edit config…") {
-                    _ = loadConfig()  // writes the example file if there is none
-                    // TextEdit by name: the default program for a .yaml file can be Xcode or nothing.
-                    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-e", configFile.path]; try? p.run()
-                }
-                Spacer()
-                LoginSwitch()
-                Button("About") { showAbout() }
-                Button("Quit") { NSApp.terminate(nil) }
-            }
-            .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-            .padding(.horizontal, 14).padding(.vertical, 9)
         }
         .frame(width: 380)
         .background(Color(red: 0.07, green: 0.07, blue: 0.09))
@@ -655,17 +641,38 @@ func showAbout() {
     NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
 }
 
-struct LoginSwitch: View {
-    @State private var on = SMAppService.mainApp.status == .enabled
+// The picture renderer of --snapshot cannot draw an AppKit menu button: it draws the icon only.
+var drawingSnapshot = false
+
+// The gear menu at the top right of the panel.
+struct SettingsMenu: View {
+    @ObservedObject var store: Store
 
     var body: some View {
-        Button {
-            try? setLogin(!on)
-            on = SMAppService.mainApp.status == .enabled
+        if drawingSnapshot { Image(systemName: "gearshape.fill").foregroundStyle(.secondary) } else { menu }
+    }
+
+    var menu: some View {
+        Menu {
+            Button("Refresh") { store.refresh() }
+            Button("Edit config…") {
+                _ = loadConfig()  // writes the example file if there is none
+                // TextEdit by name: the default program for a .yaml file can be Xcode or nothing.
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-e", configFile.path]; try? p.run()
+            }
+            Divider()
+            Toggle("Open at login", isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { try? setLogin($0) }))
+                .disabled(!inBundle)
+            Button("About stockbar") { showAbout() }
+            Divider()
+            Button("Quit stockbar") { NSApp.terminate(nil) }
         } label: {
-            Label("Open at login", systemImage: on ? "checkmark.square.fill" : "square")
+            Image(systemName: "gearshape.fill").foregroundStyle(.secondary)
         }
-        .disabled(!inBundle)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Settings")
     }
 }
 
@@ -844,6 +851,7 @@ if args.contains("--check") {
 
 if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     // Draws the panel with the first ticker open and writes a PNG; a way to see the look with no screen access.
+    drawingSnapshot = true
     let store = Store()
     store.config = loadConfig()
     store.range = args.count > i + 2 ? args[i + 2] : store.config.range

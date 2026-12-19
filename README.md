@@ -19,7 +19,7 @@ You need macOS 14 or later, on Apple silicon or Intel.
 2. Open it and drag **stockbar** to **Applications**.
 3. Open stockbar from Applications. The app is not notarized by Apple, so macOS blocks it the first time: open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
 4. Allow notifications when macOS asks, if you want alerts.
-5. In the panel, tick **Open at login**.
+5. In the gear menu at the top right of the panel, tick **Open at login**.
 
 With Terminal instead (a `curl` download is not blocked):
 
@@ -30,11 +30,11 @@ unzip -oq stockbar.zip && rm stockbar.zip
 open stockbar.app
 ```
 
-To remove it: untick **Open at login**, quit it, and delete the app. Your settings are in `~/Library/Application Support/stockbar/`.
+To remove it: untick **Open at login** in the gear menu, quit it, and delete the app. Your settings are in `~/Library/Application Support/stockbar/`.
 
 ## Configure
 
-Click **Edit config…** in the panel. The file is `~/Library/Application Support/stockbar/config.yaml`. The app reads it again at each refresh, so there is no restart.
+Open the gear menu in the panel and click **Edit config…**. The file is `~/Library/Application Support/stockbar/config.yaml`. The app reads it again at each refresh, so there is no restart.
 
 ```yaml
 # The first ticker shows in the menu bar.
