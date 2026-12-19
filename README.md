@@ -70,7 +70,7 @@ default_range: 1mo
 
 - A line that is far from the prices of the chart shows as text above the chart, so the chart does not go flat.
 - The chips under the chart hide or show the dividends and your own marks. The Dividends chip shows only when the range has a dividend.
-- An alert notifies once when its condition becomes true. A price alert can notify again after the price crosses back. A `move` alert notifies at most once a day. A ticker with alerts has a bell next to its name, and the menu bar shows a bell until you open the panel.
+- A price alert notifies when the price crosses its value. If the price is already past the value when you add the alert, it waits for the next cross. It can notify again after the price crosses back. A `move` alert notifies at most once a day. A ticker with alerts has a bell next to its name, and the menu bar shows a bell until you open the panel.
 - If a line in the file is wrong, the panel shows the line number and keeps the last good list.
 
 ## Good to know
