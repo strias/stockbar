@@ -594,6 +594,16 @@ func markerIndex(_ t: Date, _ pts: [Point]) -> Int? {
     return pts.firstIndex { $0.t >= day }
 }
 
+// The place of an event after the last price: whole days after it, in steps of the chart's spacing.
+// Only when it is near (20% of the chart's time span), so a far event does not squash the prices.
+func futureIndex(_ t: Date, _ pts: [Point]) -> Int? {
+    guard pts.count >= 2, let first = pts.first, let last = pts.last else { return nil }
+    let cal = Calendar.current, day = cal.startOfDay(for: t), end = cal.startOfDay(for: last.t)
+    let span = last.t.timeIntervalSince(first.t), gap = day.timeIntervalSince(end)
+    guard gap > 0, gap <= span * 0.2 else { return nil }
+    return pts.count - 1 + max(1, Int((gap / (span / Double(pts.count - 1))).rounded()))
+}
+
 // Your events after the last price, nearest first, at most 2: the chart has no place for them yet.
 func upcoming(_ marks: [Marker], after pts: [Point]) -> [Marker] {
     guard let last = pts.last else { return [] }
@@ -615,8 +625,10 @@ struct ChartView: View {
         let lo = (all.min() ?? 0) - pad, hi = (all.max() ?? 1) + pad
         // A line far from the prices would flatten the chart: show it as text above the chart.
         let inside = lines.filter { $0.price >= lo && $0.price <= hi }, outside = lines.filter { $0.price < lo || $0.price > hi }
-        let placed = marks.compactMap { m in markerIndex(m.t, pts).map { (i: $0, m: m) } }
-        let soon = upcoming(marks, after: pts)
+        let placed = marks.compactMap { m in (markerIndex(m.t, pts) ?? (m.kind == .event ? futureIndex(m.t, pts) : nil)).map { (i: $0, m: m) } }
+        let soon = upcoming(marks.filter { m in !placed.contains { $0.m.t == m.t && $0.m.label == m.label } }, after: pts)
+        let far = placed.map(\.i).max() ?? 0
+        let xMax = max(pts.count - 1, far >= pts.count ? far + 1 : 0, 1)  // room at the right for a near future event, not on the edge
         let axisFormat = range == "1d" ? "HH:mm" : range == "5d" ? "EEE" : range == "5y" ? "yyyy" : "MMM d"
         let shown = hover.flatMap { $0 < pts.count ? pts[$0] : nil }
         let near = hover.flatMap { h in
@@ -678,7 +690,7 @@ struct ChartView: View {
                 }
             }
             .chartYScale(domain: lo...hi)
-            .chartXScale(domain: 0...max(pts.count - 1, 1))
+            .chartXScale(domain: 0...xMax)
             .chartXAxis {
                 AxisMarks(values: [1, 3, 5].map { pts.count * $0 / 7 }) { v in
                     AxisGridLine().foregroundStyle(.white.opacity(0.06))
@@ -696,7 +708,7 @@ struct ChartView: View {
                     Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
                         if case .active(let loc) = phase, let f = proxy.plotFrame, !pts.isEmpty,
                            let x: Double = proxy.value(atX: loc.x - geo[f].origin.x) {
-                            hover = min(max(Int(x.rounded()), 0), pts.count - 1)
+                            hover = min(max(Int(x.rounded()), 0), xMax)
                         } else { hover = nil }
                     }
                 }
@@ -1469,6 +1481,12 @@ if args.contains("--check") {
     precondition(configText(parseConfig(configText(ec))) == configText(ec) && configText(ec).contains("- 2026-12-23 Vest (green)\n"), "event colors written")
     var lit2 = Config(); lit2.tickers = [Ticker(symbol: "A", events: [Marker(t: Date(), label: "bonus (red)", kind: .event)])]
     precondition(parseConfig(configText(lit2)).tickers[0].events[0].label == "bonus (red)", "an event label that ends like a color")
+    // A near future event gets a place after the last price, in steps of the chart's own spacing; a far one gets none.
+    let f0 = dayFormat.date(from: "2026-12-10")!.addingTimeInterval(34_200)
+    let daily = (0..<10).map { Point(t: f0.addingTimeInterval(Double($0) * 86_400), p: 1) }  // Dec 10 to Dec 19, 09:30
+    precondition(futureIndex(dayFormat.date(from: "2026-12-20")!, daily) == 10, "near: one step after the last")
+    precondition(futureIndex(dayFormat.date(from: "2026-12-26")!, daily) == nil, "far: no place, it stays text")
+    precondition(futureIndex(dayFormat.date(from: "2026-12-19")!, daily) == nil, "the last day is on the chart already")
     // An event after the last price cannot sit on the chart: it shows as text, nearest first.
     let evDay = dayFormat.date(from: "2026-12-19")!, ev = { (n: Int) in Calendar.current.date(byAdding: .day, value: n, to: evDay)! }
     let soon = upcoming([Marker(t: ev(10), label: "late", kind: .event), Marker(t: ev(-3), label: "past", kind: .event),
