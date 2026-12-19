@@ -5,3 +5,6 @@ dist/
 # a --snapshot picture can show your tickers
 *.png
 !docs/screenshot.png
+
+# /brag video work
+brag-output*/
