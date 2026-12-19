@@ -15,8 +15,8 @@ struct Point { let t: Date; let p: Double }
 
 struct Marker {
     enum Kind { case event, dividend, split }
-    let t: Date
-    let label: String
+    var t: Date
+    var label: String
     let kind: Kind
 }
 
@@ -163,6 +163,12 @@ enum Rule {
         case .move(let x): return "move \(num(x))%"
         }
     }
+}
+
+extension Rule {
+    var kind: String { switch self { case .above: "above"; case .below: "below"; case .move: "move" } }
+    var value: Double { switch self { case .above(let x), .below(let x), .move(let x): x } }
+    init(_ kind: String, _ x: Double) { self = kind == "below" ? .below(x) : kind == "move" ? .move(x) : .above(x) }
 }
 
 struct Ticker {
@@ -472,6 +478,7 @@ final class SettingsModel: ObservableObject {
     let file: URL
     @Published var config = Config() { didSet { if !loading { changed() } } }
     @Published var error: String?  // the file cannot be read: nothing is written until it is correct
+    @Published var problem: String?  // a value the reader refuses: not written, the window shows it
     var onSaved: () -> Void = {}
     private var timer: Timer?
     private var loading = false
@@ -493,7 +500,11 @@ final class SettingsModel: ObservableObject {
     func saveNow() {
         timer?.invalidate(); timer = nil
         guard error == nil else { return }
-        do { try configText(config).write(to: file, atomically: true, encoding: .utf8) }
+        let text = configText(config)
+        // Never write a file that the reader refuses: the next reload would lock the window.
+        if let e = parseConfig(text).error { problem = e.replacingOccurrences(of: #"config.yaml line \d+: "#, with: "", options: .regularExpression); return }
+        problem = nil
+        do { try text.write(to: file, atomically: true, encoding: .utf8) }
         catch { self.error = "cannot write \(file.path): \(error.localizedDescription)"; return }
         onSaved()
     }
@@ -503,6 +514,13 @@ final class SettingsModel: ObservableObject {
         guard isTicker(v), !config.tickers.contains(where: { $0.symbol == v }) else { return }
         config.tickers.append(Ticker(symbol: v))
     }
+}
+
+func openConfigFile() {
+    _ = loadConfig()  // writes the example file if there is none
+    // TextEdit by name: the default program for a .yaml file can be Xcode or nothing.
+    let c = NSWorkspace.OpenConfiguration(); c.activates = true
+    NSWorkspace.shared.open([configFile], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: c)
 }
 
 // MARK: views
@@ -666,6 +684,14 @@ struct Sparkline: View {
     }
 }
 
+// The daily prices of the last month, with the close before them as the base.
+func lastMonth(_ q: Quote) -> Quote {
+    let cut = monthStart()
+    let pts = q.points.filter { $0.t >= cut }
+    let base = q.points.last(where: { $0.t < cut })?.p ?? pts.first?.p ?? q.price
+    return Quote(name: q.name, price: q.price, base: base, day: q.day, change: q.change, points: pts, markers: [])
+}
+
 // The widths of the columns, shared by the header and the rows so they line up.
 let priceWidth: CGFloat = 76, pctWidth: CGFloat = 66, columnGap: CGFloat = 6
 
@@ -698,7 +724,8 @@ struct RowView: View {
                         Text(q?.name ?? "…").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Sparkline(q: store.sparks[symbol])
+                    // A fund has one price a day: its mini chart is the last month of daily prices.
+                    Sparkline(q: (store.sparks[symbol]?.points.count ?? 0) >= 2 ? store.sparks[symbol] : q.map(lastMonth))
                     HStack(spacing: columnGap) {
                         if let q {
                             // No cents from 100,000 up (BRK-A), so the price fits its column; a shrink setting also shrank 120.46.
@@ -850,12 +877,8 @@ struct SettingsMenu: View {
     var menu: some View {
         Menu {
             Button("Refresh") { store.refresh() }
-            Button("Edit config…") {
-                _ = loadConfig()  // writes the example file if there is none
-                // TextEdit by name: the default program for a .yaml file can be Xcode or nothing.
-                let c = NSWorkspace.OpenConfiguration(); c.activates = true
-                NSWorkspace.shared.open([configFile], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: c)
-            }
+            Button("Settings…") { showSettings(store) }.keyboardShortcut(",")
+            Button("Edit config file…") { openConfigFile() }
             Divider()
             Toggle("Open at login", isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { on in
                 try? setLogin(on)
@@ -890,6 +913,8 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
 
     func applicationDidFinishLaunching(_ n: Notification) {
         item.autosaveName = "stockbar"
+        NSApp.mainMenu = editMenu()
+        if args.contains("--settings") { DispatchQueue.main.async { showSettings(self.store) } }  // for a visual check
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.imagePosition = .imageLeading
@@ -959,6 +984,238 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         // macOS 14 can activate the app late; a panel that is not the key window uses the first click only to become key.
         popover.contentViewController?.view.window?.makeKey()
     }
+}
+
+// MARK: settings window
+
+// For a visual check: "--settings ORCL" selects a ticker, "--settings general" opens the General tab.
+let settingsArgs = Array(CommandLine.arguments.drop { $0 != "--settings" }.dropFirst())
+
+struct SettingsView: View {
+    @ObservedObject var m: SettingsModel
+    @State private var tab = settingsArgs.contains("general") ? 1 : 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let e = m.error {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("\(e). Correct the file, then come back to this window.").textSelection(.enabled)
+                    Spacer()
+                    Button("Open file") { openConfigFile() }
+                }
+                .padding(12)
+                Divider()
+            }
+            TabView(selection: $tab) {
+                TickersTab(m: m).tabItem { Text("Tickers") }.tag(0)
+                GeneralTab(m: m).tabItem { Text("General") }.tag(1)
+            }
+            .padding(12)
+            .disabled(m.error != nil)
+            if let p = m.problem {
+                Text("Not saved: \(p)").font(.callout).foregroundStyle(.orange).padding(.bottom, 10)
+            }
+        }
+        .frame(width: 680, height: 500)
+    }
+}
+
+struct TickersTab: View {
+    @ObservedObject var m: SettingsModel
+    @State private var selected: String? = settingsArgs.first { $0 != "general" }
+    @State private var query = ""
+    @State private var found: [Found] = []
+    @State private var pending: DispatchWorkItem?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("Find a ticker: name or symbol", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { add(found.first?.symbol ?? query) }
+                    .onChange(of: query) { _, q in find(q) }
+                if !found.isEmpty {
+                    List(found, id: \.symbol) { f in
+                        Button { add(f.symbol) } label: {
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack { Text(f.symbol).bold(); Spacer(); Text(f.kind.capitalized).font(.caption).foregroundStyle(.secondary) }
+                                Text("\(f.name) · \(f.exchange)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(height: 170)
+                }
+                List(selection: $selected) {
+                    ForEach(m.config.tickers, id: \.symbol) { t in Text(t.symbol).tag(t.symbol) }
+                        .onMove { m.config.tickers.move(fromOffsets: $0, toOffset: $1) }
+                }
+                HStack {
+                    Button("Remove") { remove() }.disabled(selected == nil)
+                    Text("Drag to change the order. The first shows in the menu bar.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 250)
+            if let i = m.config.tickers.firstIndex(where: { $0.symbol == selected }) {
+                TickerDetail(t: $m.config.tickers[i])
+            } else {
+                Text("Select a ticker to add lines, events and alerts.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    func find(_ q: String) {
+        pending?.cancel()
+        guard !q.trimmingCharacters(in: .whitespaces).isEmpty else { found = []; return }
+        let w = DispatchWorkItem { search(q) { r in DispatchQueue.main.async { if q == query { found = r } } } }
+        pending = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)  // after the last key, not on each key
+    }
+
+    func add(_ s: String) {
+        m.add(s)
+        let v = s.uppercased().trimmingCharacters(in: .whitespaces)
+        if m.config.tickers.contains(where: { $0.symbol == v }) { selected = v; query = ""; found = [] }
+    }
+
+    func remove() {
+        m.config.tickers.removeAll { $0.symbol == selected }
+        selected = nil
+    }
+}
+
+struct TickerDetail: View {
+    @Binding var t: Ticker
+
+    // Bindings that check the index: a row removed while SwiftUI still draws it must not crash.
+    func at<T>(_ list: WritableKeyPath<Ticker, [T]>, _ i: Int, _ empty: T) -> Binding<T> {
+        Binding(get: { i < t[keyPath: list].count ? t[keyPath: list][i] : empty },
+                set: { if i < t[keyPath: list].count { t[keyPath: list][i] = $0 } })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(Array(t.lines.indices), id: \.self) { i in
+                    HStack {
+                        TextField("Price", value: at(\.lines, i, Line(price: 1, label: "")).price, format: .number).frame(width: 100)
+                        TextField("Label", text: at(\.lines, i, Line(price: 1, label: "")).label)
+                        Button { t.lines.remove(at: i) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                    }
+                    .labelsHidden()
+                }
+                Button("Add a line") { t.lines.append(Line(price: 100, label: "")) }
+            } header: { Text("\(t.symbol): lines on the chart") }
+            Section("Events on the chart") {
+                ForEach(Array(t.events.indices), id: \.self) { i in
+                    let e = at(\.events, i, Marker(t: Date(), label: "", kind: .event))
+                    HStack {
+                        DatePicker("Date", selection: e.t, displayedComponents: .date).frame(width: 130)
+                        TextField("Label", text: e.label)
+                        Button { t.events.remove(at: i) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                    }
+                    .labelsHidden()
+                }
+                Button("Add an event") { t.events.append(Marker(t: Calendar.current.startOfDay(for: Date()), label: "Event", kind: .event)) }
+            }
+            Section("Alerts (a notification)") {
+                ForEach(Array(t.alerts.indices), id: \.self) { i in
+                    let r = at(\.alerts, i, Rule.above(1))
+                    HStack {
+                        Picker("When", selection: Binding(get: { r.wrappedValue.kind }, set: { r.wrappedValue = Rule($0, r.wrappedValue.value) })) {
+                            Text("Price above").tag("above"); Text("Price below").tag("below"); Text("Day move, up or down, of").tag("move")
+                        }
+                        .frame(width: 200)
+                        TextField("Value", value: Binding(get: { r.wrappedValue.value }, set: { r.wrappedValue = Rule(r.wrappedValue.kind, $0) }), format: .number).frame(width: 100)
+                        Text(r.wrappedValue.kind == "move" ? "%" : "").foregroundStyle(.secondary)
+                        Spacer()
+                        Button { t.alerts.remove(at: i) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                    }
+                    .labelsHidden()
+                }
+                Button("Add an alert") { t.alerts.append(.move(5)) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct GeneralTab: View {
+    @ObservedObject var m: SettingsModel
+
+    // Column i of 3; "" is None. A change keeps the order and drops repeats.
+    func column(_ i: Int) -> Binding<String> {
+        Binding(get: { i < m.config.columns.count ? m.config.columns[i] : "" }, set: { v in
+            let cols = m.config.columns
+            var c = Array(cols.prefix(i))
+            if !v.isEmpty { c.append(v); c += cols.dropFirst(i + 1) }
+            var seen = Set<String>()
+            m.config.columns = c.filter { seen.insert($0).inserted }
+        })
+    }
+
+    var body: some View {
+        Form {
+            Section("Change columns in each row") {
+                ForEach(0..<3, id: \.self) { i in
+                    Picker(["First", "Second", "Third"][i], selection: column(i)) {
+                        if i > 0 { Text("None").tag("") }
+                        ForEach(columnLabels, id: \.self) { Text($0).tag($0) }
+                    }
+                    .disabled(i > m.config.columns.count)
+                }
+            }
+            Section("Refresh") {
+                Stepper(value: $m.config.refresh, in: 30...3600, step: 30) { Text("Every \(Int(m.config.refresh)) seconds") }
+            }
+            Section("Chart") {
+                Picker("Range when you open a chart", selection: $m.config.range) {
+                    ForEach(ranges, id: \.code) { Text($0.label).tag($0.code) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+var settingsWindow: NSWindow?
+
+func showSettings(_ store: Store) {
+    if settingsWindow == nil {
+        let m = SettingsModel()
+        m.onSaved = { store.refresh() }
+        let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(m: m)))
+        w.title = "stockbar Settings"
+        w.styleMask = [.titled, .closable, .miniaturizable]
+        w.isReleasedWhenClosed = false
+        w.center()
+        // A hand edit in the file shows when the window comes back; a change that waits is written on close.
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { _ in m.reload() }
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in m.saveNow() }
+        settingsWindow = w
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    settingsWindow?.makeKeyAndOrderFront(nil)
+}
+
+// A menu bar app has no menu bar of its own, so text fields get no ⌘C, ⌘V, ⌘A or ⌘W without this menu.
+func editMenu() -> NSMenu {
+    let main = NSMenu(), app = NSMenuItem(), edit = NSMenuItem()
+    main.addItem(app); main.addItem(edit)
+    app.submenu = NSMenu()
+    app.submenu?.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    let e = NSMenu(title: "Edit")
+    e.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    e.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    e.addItem(.separator())
+    e.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    e.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    e.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    e.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    edit.submenu = e
+    return main
 }
 
 // MARK: entry
@@ -1046,6 +1303,14 @@ if args.contains("--check") {
     m.config.refresh = 90
     m.saveNow()
     precondition(m.error != nil && (try! Data(contentsOf: tmp)) == before, "a file with an error is not written")
+    try! "tickers:\n  - VOO\n".write(to: tmp, atomically: true, encoding: .utf8)
+    m.reload()
+    m.config.tickers[0].lines = [Line(price: 0, label: "zero")]
+    m.saveNow()
+    precondition(m.problem != nil && parseConfig(try! String(contentsOf: tmp, encoding: .utf8)).tickers[0].lines.isEmpty, "a value the reader refuses is not written")
+    m.config.tickers[0].lines = [Line(price: 5, label: "five")]
+    m.saveNow()
+    precondition(m.problem == nil && parseConfig(try! String(contentsOf: tmp, encoding: .utf8)).tickers[0].lines.count == 1, "a correct value is written")
     try? FileManager.default.removeItem(at: tmp)
     precondition(searchURL("s&p 500").absoluteString.contains("q=s%26p%20500"), "search query encoding")
     precondition(parseConfig("columns: ytd, 1D\n").columns == ["YTD", "1D"] && parseConfig("").columns == ["1D", "1M", "6M"], "columns")

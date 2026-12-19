@@ -34,7 +34,9 @@ To remove it: untick **Open at login** in the gear menu, quit it, and delete the
 
 ## Configure
 
-Open the gear menu in the panel and click **Edit config…**. The file is `~/Library/Application Support/stockbar/config.yaml`. The app reads it again at each refresh, so there is no restart.
+Open the gear menu in the panel and click **Settings…** (⌘,). There you can find and add tickers, drag them into order, and give each one price lines, events and alerts. The General tab has the columns, the refresh time and the chart range. Each change saves at once.
+
+The settings live in a plain file, `~/Library/Application Support/stockbar/config.yaml`. To edit it by hand, click **Edit config file…** in the gear menu. The app reads it again at each refresh, so there is no restart. The Settings window writes the whole file again, so comments you add by hand go. If the file has an error, the window shows it and changes nothing until you correct it.
 
 ```yaml
 # The first ticker shows in the menu bar.
