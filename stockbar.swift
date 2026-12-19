@@ -33,9 +33,35 @@ let ranges: [(label: String, code: String, interval: String, words: String)] = [
     ("6M", "6mo", "1d", "past 6 months"), ("YTD", "ytd", "1d", "year to date"), ("1Y", "1y", "1d", "past year"),
     ("5Y", "5y", "1wk", "past 5 years"),
 ]
-// The ranges of the colored box in each row; a click on the box goes to the next one.
-let badgeRanges = ["1d", "1mo", "ytd", "1y"]
-func rangeLabel(_ code: String) -> String { ranges.first { $0.code == code }?.label ?? code }
+// The change against the last close before `cut` (the start of a range), from daily points.
+// Yahoo's 1-month range starts at midnight one month back, so its base is the close of the day before.
+func change(_ q: Quote, since cut: Date) -> Double? {
+    guard let ref = q.points.last(where: { $0.t < cut })?.p, ref > 0 else { return nil }
+    return (q.price / ref - 1) * 100
+}
+func monthStart(_ now: Date = Date(), months: Int = 1) -> Date {
+    Calendar.current.startOfDay(for: Calendar.current.date(byAdding: .month, value: -months, to: now)!)
+}
+
+// The columns a row can show (config key "columns"), shortest first.
+let columnLabels = ["1D", "5D", "1M", "3M", "6M", "YTD", "1Y"]
+
+func columnChange(_ label: String, _ q: Quote, now: Date = Date()) -> Double? {
+    switch label {
+    case "1D": return q.day
+    case "5D":  // the close before the last 5 trading days
+        let c = q.points.map(\.p)
+        guard c.count >= 6, c[c.count - 6] > 0 else { return nil }
+        return (q.price / c[c.count - 6] - 1) * 100
+    case "YTD": return change(q, since: Calendar.current.date(from: Calendar.current.dateComponents([.year], from: now))!)
+    default: return change(q, since: monthStart(now, months: ["1M": 1, "3M": 3, "6M": 6, "1Y": 12][label] ?? 1))
+    }
+}
+
+// The Yahoo range to ask for: it must hold a close from before the start of the longest column.
+func quoteRange(_ cols: [String]) -> String {
+    ["1mo", "1mo", "3mo", "6mo", "1y", "1y", "2y"][cols.compactMap { columnLabels.firstIndex(of: $0) }.max() ?? 0]
+}
 
 func parse(_ data: Data) -> Quote? {
     guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -70,9 +96,9 @@ func parse(_ data: Data) -> Quote? {
                  day: (price / prev - 1) * 100, change: (price / base - 1) * 100, points: pts, markers: marks)
 }
 
-func get(_ url: URL, browser: Bool, done: @escaping (Data?) -> Void) {
+func get(_ url: URL, done: @escaping (Data?) -> Void) {
     var req = URLRequest(url: url, timeoutInterval: 15)
-    if browser { req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent") }  // Yahoo refuses the default agent
+    req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")  // Yahoo refuses the default agent
     URLSession.shared.dataTask(with: req) { data, resp, _ in
         done((resp as? HTTPURLResponse)?.statusCode == 200 ? data : nil)
     }.resume()
@@ -81,7 +107,7 @@ func get(_ url: URL, browser: Bool, done: @escaping (Data?) -> Void) {
 func fetch(_ symbol: String, _ range: String, _ interval: String, done: @escaping (Quote?) -> Void) {
     let s = symbol.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? symbol
     let u = URL(string: "https://query1.finance.yahoo.com/v8/finance/chart/\(s)?range=\(range)&interval=\(interval)&events=div,split")!
-    get(u, browser: true) { done($0.flatMap(parse)) }
+    get(u) { done($0.flatMap(parse)) }
 }
 
 func wait<T>(_ start: (@escaping (T?) -> Void) -> Void) -> T? {
@@ -126,6 +152,7 @@ struct Config {
     var tickers: [Ticker] = []
     var refresh = 300.0
     var range = "1mo"
+    var columns = ["1D", "1M", "6M"]
     var error: String?
 }
 
@@ -133,7 +160,7 @@ struct Config {
 // lines/events/alerts lists under a ticker); change to a real YAML library when it needs more.
 func parseConfig(_ text: String) -> Config {
     var c = Config()
-    var inTickers = false, itemIndent = -1, sub = ""
+    var inTickers = false, itemIndent = -1, sub = "", cur = -1  // cur = the ticker that gets the sub-items
     let ok = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-^=")
     for (n, full) in text.components(separatedBy: .newlines).enumerated() {
         let raw = full.components(separatedBy: "#").first ?? ""
@@ -151,11 +178,12 @@ func parseConfig(_ text: String) -> Config {
                 if v.hasSuffix(":") { v = clean(v.dropLast()) }
                 v = v.uppercased()
                 guard !v.isEmpty, v.count <= 12, v.unicodeScalars.allSatisfy(ok.contains) else { return fail("\"\(v)\" is not a ticker") }
-                if !c.tickers.contains(where: { $0.symbol == v }) { c.tickers.append(Ticker(symbol: v)) }
+                if let k = c.tickers.firstIndex(where: { $0.symbol == v }) { cur = k } else { c.tickers.append(Ticker(symbol: v)); cur = c.tickers.count - 1 }
                 sub = ""
                 continue
             }
-            guard let i = c.tickers.indices.last, !sub.isEmpty else { return fail("an item with no \"lines:\", \"events:\" or \"alerts:\" before it") }
+            let i = cur
+            guard i >= 0, !sub.isEmpty else { return fail("an item with no \"lines:\", \"events:\" or \"alerts:\" before it") }
             let parts = v.split(separator: " ", maxSplits: 1).map(String.init)
             let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
             switch sub {
@@ -196,6 +224,11 @@ func parseConfig(_ text: String) -> Config {
         case "refresh_seconds":
             guard let v = Double(value), v >= 30 else { return fail("refresh_seconds must be a number, 30 or more") }
             c.refresh = v
+        case "columns":
+            let cols = value.split(separator: ",").map { clean($0).uppercased() }
+            guard (1...3).contains(cols.count), cols.allSatisfy(columnLabels.contains), Set(cols).count == cols.count
+            else { return fail("columns is 1 to 3 of \(columnLabels.joined(separator: ", ")), like \"columns: 1D, 1M, 6M\"") }
+            c.columns = cols
         case "default_range":
             guard ranges.contains(where: { $0.code == value }) else { return fail("default_range \"\(value)\" is not known") }
             c.range = value
@@ -227,6 +260,9 @@ tickers:
 # Seconds between two refreshes (30 minimum).
 refresh_seconds: 300
 
+# The change columns of each row, 1 to 3, in this order. Any of 1D, 5D, 1M, 3M, 6M, YTD, 1Y.
+columns: 1D, 1M, 6M
+
 # Range of the chart when you open a ticker: 1d, 5d, 1mo, 6mo, ytd, 1y or 5y.
 default_range: 1mo
 
@@ -241,7 +277,11 @@ let configFile: URL = {
 func loadConfig() -> Config {
     if !FileManager.default.fileExists(atPath: configFile.path) {
         try? FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? exampleConfig.write(to: configFile, atomically: true, encoding: .utf8)
+        // Version 1.0.0 kept the file next to the program; the README installed it in ~/Applications/stockbar.
+        let old = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/stockbar/config.yaml")
+        if (try? FileManager.default.copyItem(at: old, to: configFile)) == nil {
+            try? exampleConfig.write(to: configFile, atomically: true, encoding: .utf8)
+        }
     }
     guard let text = try? String(contentsOf: configFile, encoding: .utf8) else {
         return Config(error: "cannot read \(configFile.path)")
@@ -264,6 +304,15 @@ func alertCheck(_ r: Rule, price: Double, day: Double, today: String, state: Str
     }
 }
 
+// The day of the last trading bar: on a weekend it is still Friday, so a move alert does not repeat.
+func tradingDay(_ q: Quote) -> String { stamp(q.points.last?.t ?? Date(), "yyyy-MM-dd") }
+
+// Only the states of the rules in the config: a rule removed and added again starts with no state.
+func keptStates(_ states: [String: String], _ tickers: [Ticker]) -> [String: String] {
+    let keep = Set(tickers.flatMap { t in t.alerts.map { "\(t.symbol) \($0.text)" } })
+    return states.filter { keep.contains($0.key) }
+}
+
 func alertTitle(_ symbol: String, _ r: Rule, _ q: Quote) -> String {
     switch r {
     case .above(let x): return String(format: "%@ is above %g", symbol, x)
@@ -274,16 +323,13 @@ func alertTitle(_ symbol: String, _ r: Rule, _ q: Quote) -> String {
 
 // MARK: state
 
-struct Held { let q: Quote; let range: String }  // a row quote and the range its change is for
-
 final class Store: ObservableObject {
     @Published var config = Config()
-    @Published var quotes: [String: Held] = [:]
+    @Published var quotes: [String: Quote] = [:]  // daily closes, long enough for every column
     @Published var charts: [String: Quote] = [:]  // key "symbol|range"
     @Published var failed: Set<String> = []       // chart keys with no answer and no older chart
     @Published var expanded: String?
     @Published var range = ""
-    @Published var badge = UserDefaults.standard.string(forKey: "badge") ?? "1d"
     @Published var hidden = Set(UserDefaults.standard.stringArray(forKey: "hidden") ?? [])
     @Published var updated: Date?
     var onTitle: (String) -> Void = { _ in }
@@ -296,31 +342,28 @@ final class Store: ObservableObject {
         let c = loadConfig()
         // On a config error, keep the last good list: an edit in progress must not empty the panel.
         if c.error != nil && !config.tickers.isEmpty { config.error = c.error } else { config = c }
+        if c.error == nil {
+            let states = UserDefaults.standard.dictionary(forKey: "alerts") as? [String: String] ?? [:]
+            UserDefaults.standard.set(keptStates(states, config.tickers), forKey: "alerts")
+        }
         if range.isEmpty { range = config.range }
         loadQuotes()
         loadChart()
     }
 
     func loadQuotes() {
-        let b = badge
+        let r = quoteRange(config.columns)
         for t in symbols {
-            fetch(t, b, "1d") { q in
+            fetch(t, r, "1d") { q in
                 DispatchQueue.main.async {
-                    // A late answer for a range that is no longer selected must not overwrite the new one.
-                    guard let q, b == self.badge else { return }
-                    self.quotes[t] = Held(q: q, range: b)
+                    guard let q else { return }  // keeps the last good numbers
+                    self.quotes[t] = q
                     self.updated = Date()
                     if t == self.symbols.first { self.onTitle(String(format: "%@ %+.1f%%", t, q.day)) }
                     self.checkAlerts(t, q)
                 }
             }
         }
-    }
-
-    func cycleBadge() {
-        badge = badgeRanges[((badgeRanges.firstIndex(of: badge) ?? -1) + 1) % badgeRanges.count]
-        UserDefaults.standard.set(badge, forKey: "badge")
-        loadQuotes()
     }
 
     func toggle(_ layer: String) {
@@ -343,7 +386,7 @@ final class Store: ObservableObject {
     func checkAlerts(_ t: String, _ q: Quote) {
         guard let rules = ticker(t)?.alerts, !rules.isEmpty else { return }
         var states = UserDefaults.standard.dictionary(forKey: "alerts") as? [String: String] ?? [:]
-        let today = stamp(Date(), "yyyy-MM-dd")
+        let today = tradingDay(q)
         for r in rules {
             let key = "\(t) \(r.text)"
             let (fire, s) = alertCheck(r, price: q.price, day: q.day, today: today, state: states[key])
@@ -485,51 +528,51 @@ struct ChartView: View {
     }
 }
 
+// The widths of the columns, shared by the header and the rows so they line up.
+let priceWidth: CGFloat = 76, pctWidth: CGFloat = 66, columnGap: CGFloat = 6
+
+func pctCell(_ v: Double?) -> some View {
+    let c = v.map(tone)
+    return Text(v.map(pct) ?? "–").font(.system(size: 12, weight: .semibold)).monospacedDigit()
+        .foregroundStyle(c ?? .secondary)
+        .frame(width: pctWidth).padding(.vertical, 4)
+        .background((c ?? .clear).opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+}
+
 struct RowView: View {
     @ObservedObject var store: Store
     let symbol: String
 
     var body: some View {
-        let held = store.quotes[symbol], open = store.expanded == symbol, tk = store.ticker(symbol)
+        let q = store.quotes[symbol], open = store.expanded == symbol, tk = store.ticker(symbol)
         VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    store.expanded = open ? nil : symbol
-                    store.loadChart()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0))
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 5) {
-                                Text(symbol).font(.system(size: 14, weight: .bold))
-                                if !(tk?.alerts.isEmpty ?? true) { Image(systemName: "bell.fill").font(.system(size: 8)).foregroundStyle(.secondary) }
-                            }
-                            Text(held?.q.name ?? "…").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            Button {
+                store.expanded = open ? nil : symbol
+                store.loadChart()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0))
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text(symbol).font(.system(size: 14, weight: .bold))
+                            if !(tk?.alerts.isEmpty ?? true) { Image(systemName: "bell.fill").font(.system(size: 8)).foregroundStyle(.secondary) }
                         }
-                        Spacer()
-                        if let held {
-                            Text(String(format: "%.2f", held.q.price)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                        Text(q?.name ?? "…").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    HStack(spacing: columnGap) {
+                        if let q {
+                            Text(String(format: "%.2f", q.price)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                                .frame(width: priceWidth, alignment: .trailing)
+                            ForEach(store.config.columns, id: \.self) { pctCell(columnChange($0, q)) }
                         } else {
                             Text("no data").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                if let held {
-                    Button { store.cycleBadge() } label: {
-                        VStack(spacing: 0) {
-                            Text(rangeLabel(held.range)).font(.system(size: 8, weight: .bold)).opacity(0.75)
-                            Text(pct(held.q.change)).font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                        }
-                        .foregroundStyle(.white).frame(width: 70).padding(.vertical, 3)
-                        .background(tone(held.q.change), in: RoundedRectangle(cornerRadius: 6))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Change since the start of the range. Click for the next range: 1D, 1M, YTD, 1Y.")
-                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             if open {
                 let key = "\(symbol)|\(store.range)"
                 if let c = store.charts[key], c.points.count >= 2 {
@@ -559,7 +602,10 @@ struct RowView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                LayerChips(store: store, mine: !(tk?.lines.isEmpty ?? true) || !(tk?.events.isEmpty ?? true))
+                let c = store.charts["\(symbol)|\(store.range)"]
+                let dividends = c.map { c in c.markers.contains { markerIndex($0.t, c.points) != nil } } ?? false
+                let mine = !(tk?.lines.isEmpty ?? true) || !(tk?.events.isEmpty ?? true)
+                if dividends || mine { LayerChips(store: store, dividends: dividends, mine: mine) }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
@@ -570,11 +616,12 @@ struct RowView: View {
 // The switches for what the chart shows on top of the price.
 struct LayerChips: View {
     @ObservedObject var store: Store
+    let dividends: Bool
     let mine: Bool
 
     var body: some View {
         let layers: [(key: String, title: String, kind: Marker.Kind)] =
-            [("dividends", "Dividends", .dividend)] + (mine ? [("mine", "My marks", .event)] : [])
+            (dividends ? [("dividends", "Dividends", .dividend)] : []) + (mine ? [("mine", "My marks", .event)] : [])
         HStack(spacing: 6) {
             ForEach(layers, id: \.key) { l in
                 Button { store.toggle(l.key) } label: {
@@ -605,7 +652,14 @@ struct PanelView: View {
                 if let u = store.updated { Text("updated " + stamp(u, "HH:mm")).font(.caption2).foregroundStyle(.secondary) }
                 SettingsMenu(store: store)
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
+            HStack(spacing: columnGap) {
+                Spacer()
+                Text("Price").frame(width: priceWidth, alignment: .trailing)
+                ForEach(store.config.columns, id: \.self) { Text($0).frame(width: pctWidth) }
+            }
+            .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+            .padding(.horizontal, 14).padding(.bottom, 6)
             ForEach(store.symbols, id: \.self) { t in
                 Divider().opacity(0.4)
                 RowView(store: store, symbol: t)
@@ -615,7 +669,7 @@ struct PanelView: View {
                 Text(e).font(.caption).foregroundStyle(downColor).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8)
             }
         }
-        .frame(width: 380)
+        .frame(width: 290 + CGFloat(store.config.columns.count) * (pctWidth + columnGap))  // wider for each column
         .background(Color(red: 0.07, green: 0.07, blue: 0.09))
         .environment(\.colorScheme, .dark)  // the panel is always dark, also in --snapshot
     }
@@ -661,7 +715,10 @@ struct SettingsMenu: View {
                 let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-e", configFile.path]; try? p.run()
             }
             Divider()
-            Toggle("Open at login", isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { try? setLogin($0) }))
+            Toggle("Open at login", isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { on in
+                try? setLogin(on)
+                if on && SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            }))
                 .disabled(!inBundle)
             Button("About stockbar") { showAbout() }
             Divider()
@@ -778,7 +835,8 @@ func setLogin(_ on: Bool) throws {
 if args.contains("--install") || args.contains("--uninstall") {
     guard inBundle else { print("run this from stockbar.app/Contents/MacOS/stockbar"); exit(1) }
     do { try setLogin(args.contains("--install")) } catch { print("login item: \(error.localizedDescription)"); exit(1) }
-    print("open at login: \(SMAppService.mainApp.status == .enabled ? "on" : "off")")
+    let st = SMAppService.mainApp.status
+    print("open at login: \(st == .enabled ? "on" : st == .requiresApproval ? "needs your approval in System Settings > General > Login Items" : "off")")
     exit(0)
 }
 
@@ -810,6 +868,14 @@ if args.contains("--check") {
     precondition(parseConfig("tickers:\n  - ORCL:\n      alerts:\n        - near 150\n").error?.contains("line 4") == true, "bad alert")
     precondition(parseConfig("tickers:\n  - ORCL:\n      colour: red\n").error?.contains("line 3") == true, "bad sub key")
     precondition(parseConfig(exampleConfig).error == nil, "the example config must read")
+    precondition(parseConfig("columns: ytd, 1D\n").columns == ["YTD", "1D"] && parseConfig("").columns == ["1D", "1M", "6M"], "columns")
+    precondition(parseConfig("columns: 1D, 1M, 6M, 1Y\n").error != nil && parseConfig("columns: 2W\n").error != nil && parseConfig("columns: 1D, 1D\n").error != nil, "bad columns")
+    precondition(quoteRange(["1D"]) == "1mo" && quoteRange(["6M", "1D"]) == "1y" && quoteRange(["1Y"]) == "2y", "quote range")
+    let dup = parseConfig("tickers:\n- ORCL\n- NVDA\n- ORCL:\n    lines:\n      - 150\n")
+    precondition(dup.tickers.map(\.symbol) == ["ORCL", "NVDA"] && dup.tickers[0].lines.count == 1 && dup.tickers[1].lines.isEmpty, "a repeated ticker keeps its own block")
+    let kept = keptStates(["ORCL above 150": "1", "ORCL below 90": "0", "NVDA above 1": "1"], dup.tickers + [Ticker(symbol: "AAPL", alerts: [.below(90)])])
+    precondition(kept.isEmpty, "states of rules not in the config go")
+    precondition(keptStates(["ORCL above 150": "1"], [Ticker(symbol: "ORCL", alerts: [.above(150)])]).count == 1, "states of rules in the config stay")
 
     // Alerts: crossing, re-arm, and once a day for a move.
     var s: String? = nil, f = false
@@ -824,6 +890,14 @@ if args.contains("--check") {
     (f, s) = alertCheck(.move(5), price: 1, day: 1, today: "d2", state: s); precondition(!f && s == "d1")
     (f, s) = alertCheck(.move(5), price: 1, day: 5.5, today: "d2", state: s); precondition(f && s == "d2", "again the next day")
 
+    // The trading day of a quote is its last bar, not the day of the Mac.
+    let friday = dayFormat.date(from: "2026-12-18")!.addingTimeInterval(34_200)
+    let fq = Quote(name: "", price: 1, base: 1, day: 6, change: 0, points: [Point(t: friday, p: 1)], markers: [])
+    precondition(tradingDay(fq) == "2026-12-18", "trading day")
+    // The 1M column: the close before the start of the month range.
+    let mq = Quote(name: "", price: 120, base: 1, day: 0, change: 0, points: [Point(t: dayFormat.date(from: "2026-11-17")!.addingTimeInterval(34_200), p: 100), Point(t: dayFormat.date(from: "2026-11-18")!.addingTimeInterval(34_200), p: 110)], markers: [])
+    precondition(abs(change(mq, since: monthStart(dayFormat.date(from: "2026-12-18")!.addingTimeInterval(50_000)))! - 20) < 1e-9, "1M base is the day before the range")
+
     // Markers go on the first point of their day, and not outside the chart.
     let day0 = dayFormat.date(from: "2026-03-02")!  // a Monday
     let pts = (0..<5).map { Point(t: day0.addingTimeInterval(Double($0) * 86_400 + 34_200), p: 1) }  // 09:30 each day
@@ -835,11 +909,22 @@ if args.contains("--check") {
     if let e = cfg.error { print(e); exit(1) }
     var failed = cfg.tickers.isEmpty
     for t in cfg.tickers {
-        if let q = wait({ fetch(t.symbol, "1mo", "1d", done: $0) }) {
-            print(String(format: "%@ %.2f day %+.2f%% month %+.2f%%  %@", t.symbol, q.price, q.day, q.change, q.name))
+        if let q = wait({ fetch(t.symbol, quoteRange(cfg.columns), "1d", done: $0) }) {
+            let cells = cfg.columns.map { String(format: "%@ %+.2f%%", $0, columnChange($0, q) ?? .nan) }.joined(separator: "  ")
+            print(String(format: "%@ %.2f  %@  %@", t.symbol, q.price, cells, q.name))
         } else { print("\(t.symbol) NO DATA"); failed = true }
     }
     if let t = cfg.tickers.first?.symbol {
+        // Every column, calculated from the longest request, must match Yahoo's own number for that range.
+        let codes = ["1D": "1d", "5D": "5d", "1M": "1mo", "3M": "3mo", "6M": "6mo", "YTD": "ytd", "1Y": "1y"]
+        if let all = wait({ fetch(t, quoteRange(["1Y"]), "1d", done: $0) }) {
+            for col in columnLabels {
+                let y = wait({ fetch(t, codes[col]!, "1d", done: $0) })
+                let ours = columnChange(col, all) ?? .nan, theirs = col == "1D" ? y?.day ?? .nan : y?.change ?? .nan
+                print(String(format: "%@ column %@: %+.2f%%, Yahoo %+.2f%%", t, col, ours, theirs))
+                if !(abs(ours - theirs) <= 0.01) { print("  differs"); failed = true }
+            }
+        }
         for r in ranges {
             let n = wait({ fetch(t, r.code, r.interval, done: $0) })?.points.count ?? 0
             print("\(t) \(r.label): \(n) points")
@@ -855,7 +940,7 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     let store = Store()
     store.config = loadConfig()
     store.range = args.count > i + 2 ? args[i + 2] : store.config.range
-    for t in store.symbols { store.quotes[t] = wait({ fetch(t, store.badge, "1d", done: $0) }).map { Held(q: $0, range: store.badge) } }
+    for t in store.symbols { store.quotes[t] = wait({ fetch(t, quoteRange(store.config.columns), "1d", done: $0) }) }
     store.updated = Date()
     if let t = store.symbols.first, let r = ranges.first(where: { $0.code == store.range }) {
         store.expanded = t

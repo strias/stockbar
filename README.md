@@ -5,7 +5,7 @@ Stock prices and charts in the macOS menu bar. One Swift file, no dependencies, 
 <p align="center"><img src="docs/screenshot.png" width="380" alt="The stockbar panel with a one-year chart open"></p>
 
 - The menu bar shows your first ticker and its change today.
-- Click it for a panel with every ticker and its price. The colored box shows the change for 1D, 1M, YTD or 1Y: click it for the next range.
+- Click it for a panel with every ticker, its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
 - Click a row to open its chart. Switch between 1D, 5D, 1M, 6M, YTD, 1Y and 5Y. Hover to read the price at any point.
 - Add your own price lines and dated events to each chart. Dividends show automatically.
 - Get a macOS notification when a price crosses a level, or when a stock moves a lot in one day.
@@ -54,12 +54,15 @@ tickers:
 # Seconds between two refreshes (30 minimum).
 refresh_seconds: 300
 
+# The change columns of each row, 1 to 3, in this order. Any of 1D, 5D, 1M, 3M, 6M, YTD, 1Y.
+columns: 1D, 1M, 6M
+
 # Range of the chart when you open a ticker: 1d, 5d, 1mo, 6mo, ytd, 1y or 5y.
 default_range: 1mo
 ```
 
 - A line that is far from the prices of the chart shows as text above the chart, so the chart does not go flat.
-- The chips under the chart hide or show the dividends and your own marks.
+- The chips under the chart hide or show the dividends and your own marks. The Dividends chip shows only when the range has a dividend.
 - An alert notifies once when its condition becomes true. A price alert can notify again after the price crosses back. A `move` alert notifies at most once a day. A ticker with alerts has a bell next to its name, and the menu bar shows a bell until you open the panel.
 - If a line in the file is wrong, the panel shows the line number and keeps the last good list.
 
