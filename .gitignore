@@ -6,3 +6,4 @@ config.yaml
 # a --snapshot picture shows your tickers
 *.png
 !docs/screenshot.png
+dist/

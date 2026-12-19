@@ -12,7 +12,30 @@ Stock prices and charts in the macOS menu bar. One Swift file, no dependencies, 
 
 ## Install
 
-You need macOS 14 or later and Xcode (for `swiftc` and Swift Charts).
+You need macOS 14 or later, on Apple silicon or Intel.
+
+### Download (no Xcode needed)
+
+```bash
+mkdir -p ~/Applications && cd ~/Applications
+curl -fL https://github.com/strias/stockbar/releases/latest/download/stockbar-macos.zip -o stockbar.zip
+unzip -o stockbar.zip && rm stockbar.zip
+~/Applications/stockbar/stockbar --install
+```
+
+`--install` starts the app and makes it start at login. Keep the folder: the app runs from it, and your `config.yaml` is in it.
+
+The binary is not notarized by Apple. A download with `curl` works as shown. If you download the zip in a browser, macOS blocks the binary; run this once to allow it:
+
+```bash
+xattr -d com.apple.quarantine ~/Applications/stockbar/stockbar
+```
+
+To remove the app: `~/Applications/stockbar/stockbar --uninstall`, then delete the folder.
+
+### Build from source
+
+You need Xcode (for `swiftc` and Swift Charts).
 
 ```bash
 git clone https://github.com/strias/stockbar.git
@@ -20,9 +43,7 @@ cd stockbar
 make install
 ```
 
-`make install` builds the app, starts it, and makes it start at login. Keep the folder: the app runs from it.
-
-To try it with no login item, use `make run`. To remove it, use `make uninstall`.
+To try it with no login item, use `make run`. To remove it, use `make uninstall`. `make dist` builds the release zip.
 
 ## Configure
 

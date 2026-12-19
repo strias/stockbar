@@ -1,7 +1,3 @@
-LABEL  = local.stockbar
-PLIST  = $(HOME)/Library/LaunchAgents/$(LABEL).plist
-DOMAIN = gui/$(shell id -u)
-
 build: stockbar config.yaml
 
 # Build to a new file, then mv: macOS can refuse a binary that was written over while it runs.
@@ -18,24 +14,23 @@ check: build
 run: build
 	./stockbar
 
-# Start at login. Run it again after each new build to restart the app.
+# Start now and at login. Run it again after each new build to restart the app.
 install: build
-	mkdir -p $(dir $(PLIST))
-	printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
-	  '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
-	  '<plist version="1.0"><dict>' \
-	  '  <key>Label</key><string>$(LABEL)</string>' \
-	  '  <key>ProgramArguments</key><array><string>$(CURDIR)/stockbar</string></array>' \
-	  '  <key>RunAtLoad</key><true/>' \
-	  '  <key>LimitLoadToSessionType</key><string>Aqua</string>' \
-	  '</dict></plist>' > $(PLIST)
-	plutil -lint $(PLIST)  # a folder name with & or < makes the file invalid
-	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
-	sleep 2
-	launchctl bootstrap $(DOMAIN) $(PLIST)
+	./stockbar --install
 
-uninstall:
-	-launchctl bootout $(DOMAIN)/$(LABEL)
-	rm -f $(PLIST)
+uninstall: build
+	./stockbar --uninstall
 
-.PHONY: build check run install uninstall
+# The release zip: one binary for Apple silicon and Intel, macOS 14 or later, with a starter config.
+dist:
+	rm -rf dist && mkdir -p dist/stockbar
+	swiftc -O -target arm64-apple-macos14 stockbar.swift -o dist/arm64
+	swiftc -O -target x86_64-apple-macos14 stockbar.swift -o dist/x86_64
+	lipo -create dist/arm64 dist/x86_64 -output dist/stockbar/stockbar
+	codesign --force --sign - dist/stockbar/stockbar
+	rm dist/arm64 dist/x86_64
+	cp config.example.yaml dist/stockbar/config.yaml
+	cp LICENSE README.md dist/stockbar/
+	cd dist && zip -qr stockbar-macos.zip stockbar
+
+.PHONY: build check run install uninstall dist

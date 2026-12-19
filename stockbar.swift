@@ -1,5 +1,5 @@
 // stockbar: stock prices and charts in the macOS menu bar. One file, no dependency.
-// Build, check and install: see the Makefile. Picture of the panel: ./stockbar --snapshot out.png [range]
+// Build, check and release: see the Makefile. Login item: ./stockbar --install | --uninstall. Picture of the panel: ./stockbar --snapshot out.png [range]
 // Build to a new file and mv it (the Makefile does): do not write over a binary that runs.
 // Configuration: config.yaml next to the binary.
 import AppKit
@@ -377,6 +377,37 @@ final class App: NSObject, NSApplicationDelegate {
 // MARK: entry
 
 let args = CommandLine.arguments
+
+// Login item. In the binary, not the Makefile, so a release download with no compiler can use it.
+if args.contains("--install") || args.contains("--uninstall") {
+    let label = "local.stockbar", domain = "gui/\(getuid())"
+    let plist = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/\(label).plist")
+    func launchctl(_ a: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.arguments = a
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+    _ = launchctl(["bootout", "\(domain)/\(label)"])  // stops a copy that runs; fails with no harm if there is none
+    if args.contains("--uninstall") {
+        try? FileManager.default.removeItem(at: plist)
+        print("stockbar is stopped and does not start at login")
+        exit(0)
+    }
+    let exe = Bundle.main.executableURL!.resolvingSymlinksInPath().path
+    let job: [String: Any] = ["Label": label, "ProgramArguments": [exe], "RunAtLoad": true, "LimitLoadToSessionType": "Aqua"]
+    do {
+        try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: plist)
+    } catch { print("cannot write \(plist.path): \(error.localizedDescription)"); exit(1) }
+    sleep(2)  // launchd needs a moment after bootout
+    let rc = launchctl(["bootstrap", domain, plist.path])
+    print(rc == 0 ? "stockbar runs now and starts at login (from \(exe))" : "launchctl bootstrap failed with code \(rc)")
+    exit(rc == 0 ? 0 : 1)
+}
 
 if args.contains("--check") {
     // Self-check of the arithmetic and the config reader, then live lines for each ticker and range.
