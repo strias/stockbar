@@ -97,6 +97,8 @@ STOCKBAR_CONFIG=/tmp/test.yaml stockbar.app/Contents/MacOS/stockbar --snapshot o
 
 The YAML reader handles only the form shown above. That is on purpose: it keeps the app free of dependencies.
 
+To report a bug or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Contact
 
 Santiago Trias · [santiagotrias.com/stockbar](https://santiagotrias.com/stockbar/) · stockbar@santiagotrias.com
