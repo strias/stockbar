@@ -128,15 +128,18 @@ let dayFormat: DateFormatter = {
 
 // MARK: configuration
 
-struct Line { let price: Double; let label: String }
+struct Line { var price: Double; var label: String }
+
+// The shortest exact text of a number: 150, 863237.5, 0.25 (%g writes 863238).
+func num(_ x: Double) -> String { x == x.rounded() && abs(x) < 1e15 ? String(Int(x)) : "\(x)" }
 
 enum Rule {
     case above(Double), below(Double), move(Double)
     var text: String {
         switch self {
-        case .above(let x): return String(format: "above %g", x)
-        case .below(let x): return String(format: "below %g", x)
-        case .move(let x): return String(format: "move %g%%", x)
+        case .above(let x): return "above \(num(x))"
+        case .below(let x): return "below \(num(x))"
+        case .move(let x): return "move \(num(x))%"
         }
     }
 }
@@ -236,6 +239,43 @@ func parseConfig(_ text: String) -> Config {
         }
     }
     return c
+}
+
+// The inverse of parseConfig: the Settings window writes the whole file with it.
+func configText(_ c: Config) -> String {
+    // The reader cuts a line at "#" and strips quotes at the ends, so a label must not hold them.
+    func item(_ head: String, _ label: String) -> String {
+        let l = label.replacingOccurrences(of: "#", with: "no.").replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " \t\"'"))
+        return "        - " + head + (l.isEmpty ? "" : " " + l) + "\n"
+    }
+    var o = """
+    # stockbar configuration. Change it in Settings (the gear menu) or here by hand.
+    # Settings writes the whole file again, so comments you add here go.
+    # Use Yahoo Finance symbols: AAPL, VOO, BTC-USD, ^GSPC, EURUSD=X ...
+    # The first ticker shows in the menu bar.
+    tickers:
+
+    """
+    for t in c.tickers {
+        if t.lines.isEmpty && t.events.isEmpty && t.alerts.isEmpty { o += "  - \(t.symbol)\n"; continue }
+        o += "  - \(t.symbol):\n"
+        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), $0.label) }.joined() }
+        if !t.events.isEmpty { o += "      events:\n" + t.events.map { item(dayFormat.string(from: $0.t), $0.label) }.joined() }
+        if !t.alerts.isEmpty { o += "      alerts:\n" + t.alerts.map { item($0.text, "") }.joined() }
+    }
+    return o + """
+
+    # Seconds between two refreshes (30 minimum).
+    refresh_seconds: \(num(c.refresh))
+
+    # The change columns of each row, 1 to 3, in this order. Any of \(columnLabels.joined(separator: ", ")).
+    columns: \(c.columns.joined(separator: ", "))
+
+    # Range of the chart when you open a ticker: 1d, 5d, 1mo, 6mo, ytd, 1y or 5y.
+    default_range: \(c.range)
+
+    """
 }
 
 let exampleConfig = """
@@ -911,6 +951,18 @@ if args.contains("--check") {
     precondition(parseConfig("tickers:\n  - ORCL:\n      alerts:\n        - near 150\n").error?.contains("line 4") == true, "bad alert")
     precondition(parseConfig("tickers:\n  - ORCL:\n      colour: red\n").error?.contains("line 3") == true, "bad sub key")
     precondition(parseConfig(exampleConfig).error == nil, "the example config must read")
+    // The writer is the inverse of the reader.
+    precondition(num(150) == "150" && num(863237.5) == "863237.5" && num(0.25) == "0.25", "num")
+    let full = parseConfig("tickers:\n- AAPL:\n    lines:\n      - 863237.5 a b\n    events:\n      - 2026-01-02 x\n    alerts:\n      - above 863237.5\n      - move 5%\n- VOO\nrefresh_seconds: 60\ncolumns: YTD, 1D\ndefault_range: 1y\n")
+    let again = parseConfig(configText(full))
+    precondition(full.error == nil && again.error == nil && configText(again) == configText(full), "round trip")
+    precondition(again.tickers.map(\.symbol) == ["AAPL", "VOO"] && again.tickers[0].lines[0].price == 863237.5 && again.tickers[0].lines[0].label == "a b"
+        && again.tickers[0].events[0].label == "x" && again.tickers[0].alerts.map(\.text) == ["above 863237.5", "move 5%"]
+        && again.refresh == 60 && again.columns == ["YTD", "1D"] && again.range == "1y", "round trip values")
+    var hash = Config(); hash.tickers = [Ticker(symbol: "A", lines: [Line(price: 1, label: "lot #2\nnext")])]
+    precondition(parseConfig(configText(hash)).tickers[0].lines[0].label == "lot no.2 next", "a # or a new line in a label")
+    let ex = configText(parseConfig(exampleConfig))
+    precondition(configText(parseConfig(ex)) == ex && parseConfig(ex).tickers.count == 5, "example round trip")
     precondition(parseConfig("columns: ytd, 1D\n").columns == ["YTD", "1D"] && parseConfig("").columns == ["1D", "1M", "6M"], "columns")
     precondition(parseConfig("columns: 1D, 1M, 6M, 1Y\n").error != nil && parseConfig("columns: 2W\n").error != nil && parseConfig("columns: 1D, 1D\n").error != nil, "bad columns")
     precondition(quoteRange(["1D"]) == "1mo" && quoteRange(["6M", "1D"]) == "1y" && quoteRange(["1Y"]) == "2y", "quote range")
