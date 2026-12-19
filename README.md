@@ -7,7 +7,7 @@ Stock prices and charts in the macOS menu bar. One Swift file, no dependencies, 
 - The menu bar shows your first ticker and its change today.
 - Click it for a panel with every ticker, a small chart of its day (the dashed line is the close before), its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
 - Click a row to open its chart. Switch between 1D, 5D, 1M, 6M, YTD, 1Y and 5Y. Hover to read the price at any point.
-- Add your own price lines, in five colors, and dated events to each chart. Dividends show automatically.
+- Add your own price lines and dated events to each chart, each in one of five colors. Dividends (blue) and splits (yellow) show automatically. A future event shows above the chart until its day comes.
 - Change everything in a Settings window, with a ticker search. No need to edit a file.
 - Get a macOS notification when a price crosses a level, or when a stock moves a lot in one day.
 - Stocks, ETFs, mutual funds, indices, crypto and currencies: any symbol that Yahoo Finance knows.
@@ -48,8 +48,8 @@ tickers:
   - NVDA:
       lines:            # a dashed line on the chart: price, a label, then a color if you want one
         - 120 buy below (green)   # yellow, red, green, blue or purple; none is yellow
-      events:           # a marker on the chart: date, then a label
-        - 2025-06-10 bought
+      events:           # a marker on the chart: date, a label, then a color if you want one
+        - 2025-06-10 bought (green)   # orange, red, green, purple or pink; none is orange
       alerts:           # a macOS notification
         - above 200     # the price crosses 200 upward
         - below 100

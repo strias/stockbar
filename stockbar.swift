@@ -18,6 +18,7 @@ struct Marker {
     var t: Date
     var label: String
     let kind: Kind
+    var color = "orange"  // your events only; dividends and splits keep the color of their kind
 }
 
 struct Quote {
@@ -153,12 +154,14 @@ struct Line { var price: Double; var label: String; var color = "yellow" }
 
 // The colors a price line can have. In the file the color ends the label: "- 150 sell above (red)".
 let lineColorNames = ["yellow", "red", "green", "blue", "purple"]
+// Your events: no blue or yellow, the colors of the dividends and splits from Yahoo. The first is the default.
+let eventColorNames = ["orange", "red", "green", "purple", "pink"]
 
 // A color word in parentheses at the end of a label: its range and the color.
-func endColor(_ s: String) -> (Range<String.Index>, String)? {
+func endColor(_ s: String, _ names: [String] = lineColorNames) -> (Range<String.Index>, String)? {
     guard let r = s.range(of: #"(^|\s)\(([A-Za-z]+)\)$"#, options: .regularExpression) else { return nil }
     let w = s[r].trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased()
-    return lineColorNames.contains(w) ? (r, w) : nil
+    return names.contains(w) ? (r, w) : nil
 }
 
 // The shortest exact text of a number: 150, 863237.5, 0.25 (%g writes 863238).
@@ -242,7 +245,9 @@ func parseConfig(_ text: String) -> Config {
                 c.tickers[i].lines.append(Line(price: p, label: label, color: color))
             case "events":
                 guard let d = dayFormat.date(from: parts[0]) else { return fail("an event needs a date first, like \"- 2025-09-15 RSU vest\"") }
-                c.tickers[i].events.append(Marker(t: d, label: rest.isEmpty ? "Event" : rest, kind: .event))
+                var label = rest, color = eventColorNames[0]
+                if let (r, w) = endColor(rest, eventColorNames) { color = w; label = rest[..<r.lowerBound].trimmingCharacters(in: .whitespaces) }
+                c.tickers[i].events.append(Marker(t: d, label: label.isEmpty ? "Event" : label, kind: .event, color: color))
             default:
                 let w = v.lowercased().split(separator: " ")
                 guard w.count == 2, let x = Double(w[1].replacingOccurrences(of: "%", with: "")), x > 0
@@ -289,8 +294,8 @@ func parseConfig(_ text: String) -> Config {
 
 // The color at the end of a line in the file. Yellow is the default, so it is written only when the
 // label itself ends like a color, "sell (red)": else the reader takes that word as the color.
-func colorTail(_ l: Line) -> String {
-    l.color != "yellow" || endColor(l.label) != nil ? " (\(l.color))" : ""
+func colorTail(_ label: String, _ color: String, _ names: [String]) -> String {
+    color != names[0] || endColor(label, names) != nil ? " (\(color))" : ""
 }
 
 // The inverse of parseConfig: the Settings window writes the whole file with it.
@@ -312,8 +317,8 @@ func configText(_ c: Config) -> String {
     for t in c.tickers {
         if t.lines.isEmpty && t.events.isEmpty && t.alerts.isEmpty { o += "  - \(t.symbol)\n"; continue }
         o += "  - \(t.symbol):\n"
-        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), String($0.label.prefix(200)) + colorTail($0)) }.joined() }
-        if !t.events.isEmpty { o += "      events:\n" + t.events.map { item(dayFormat.string(from: $0.t), $0.label) }.joined() }
+        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), String($0.label.prefix(200)) + colorTail($0.label, $0.color, lineColorNames)) }.joined() }
+        if !t.events.isEmpty { o += "      events:\n" + t.events.map { item(dayFormat.string(from: $0.t), String($0.label.prefix(200)) + colorTail($0.label, $0.color, eventColorNames)) }.joined() }
         if !t.alerts.isEmpty { o += "      alerts:\n" + t.alerts.map { item($0.text, "") }.joined() }
     }
     return o + """
@@ -340,8 +345,8 @@ tickers:
   - NVDA:
       lines:            # a dashed line on the chart: price, a label, then a color if you want one
         - 120 buy below (green)   # yellow, red, green, blue or purple; none is yellow
-      events:           # a marker on the chart: date, then a label
-        - 2025-06-10 bought
+      events:           # a marker on the chart: date, a label, then a color if you want one
+        - 2025-06-10 bought (green)   # orange, red, green, purple or pink; none is orange
       alerts:           # a macOS notification
         - above 200     # the price crosses 200 upward
         - below 100
@@ -547,8 +552,11 @@ func openConfigFile() {
 // MARK: views
 
 let upColor = Color(red: 0.0, green: 0.80, blue: 0.47), downColor = Color(red: 1.0, green: 0.30, blue: 0.30)
-func lineTint(_ name: String) -> Color {
+// The colors of your lines and events.
+func colorOf(_ name: String) -> Color {
     switch name {
+    case "orange": Color(red: 1.0, green: 0.55, blue: 0.25)
+    case "pink": Color(red: 1.0, green: 0.50, blue: 0.80)
     case "red": Color(red: 1.0, green: 0.42, blue: 0.42)
     case "green": Color(red: 0.30, green: 0.85, blue: 0.55)
     case "blue": Color(red: 0.40, green: 0.65, blue: 1.0)
@@ -564,7 +572,7 @@ func money(_ v: Double) -> String { String(format: v >= 1000 ? "%.0f" : "%.2f", 
 extension Marker.Kind {
     var color: Color {
         switch self {
-        case .event: return Color(red: 1.0, green: 0.55, blue: 0.25)
+        case .event: return colorOf("orange")
         case .dividend: return Color(red: 0.35, green: 0.65, blue: 1.0)
         case .split: return Color(red: 0.95, green: 0.85, blue: 0.3)
         }
@@ -572,6 +580,10 @@ extension Marker.Kind {
     var letter: String {
         switch self { case .event: return "◆"; case .dividend: return "D"; case .split: return "S" }
     }
+}
+
+extension Marker {
+    var shade: Color { kind == .event ? colorOf(color) : kind.color }
 }
 
 // The point a day marker goes on: the first point of that day or after it. nil = outside the chart.
@@ -623,11 +635,11 @@ struct ChartView: View {
             }
             Group {
                 if let n = near {
-                    Text("\(n.m.kind.letter)  \(stamp(n.m.t, "d MMM yyyy")) · \(n.m.label)").foregroundStyle(n.m.kind.color)
+                    Text("\(n.m.kind.letter)  \(stamp(n.m.t, "d MMM yyyy")) · \(n.m.label)").foregroundStyle(n.m.shade)
                 } else if !outside.isEmpty || !soon.isEmpty {
                     // Lines far from the prices, then your events after the last price.
-                    let parts = outside.map { ("\($0.price > hi ? "↑" : "↓") \(money($0.price)) \($0.label)", lineTint($0.color)) }
-                        + soon.map { ("→ \(stamp($0.t, "MMM d")) · \($0.label)", Marker.Kind.event.color) }
+                    let parts = outside.map { ("\($0.price > hi ? "↑" : "↓") \(money($0.price)) \($0.label)", colorOf($0.color)) }
+                        + soon.map { ("→ \(stamp($0.t, "MMM d")) · \($0.label)", $0.shade) }
                     parts.enumerated().reduce(Text("")) { t, e in t + Text((e.offset > 0 ? "   " : "") + e.element.0).foregroundColor(e.element.1) }
                 } else {
                     Text(" ")
@@ -647,17 +659,17 @@ struct ChartView: View {
                 }
                 ForEach(inside.indices, id: \.self) { k in
                     RuleMark(y: .value("line", inside[k].price))
-                        .foregroundStyle(lineTint(inside[k].color).opacity(0.85)).lineStyle(StrokeStyle(lineWidth: 1, dash: [6, 3]))
+                        .foregroundStyle(colorOf(inside[k].color).opacity(0.85)).lineStyle(StrokeStyle(lineWidth: 1, dash: [6, 3]))
                         .annotation(position: .top, alignment: .leading, spacing: 1) {
-                            Text("\(money(inside[k].price)) \(inside[k].label)").font(.system(size: 9, weight: .semibold)).foregroundStyle(lineTint(inside[k].color))
+                            Text("\(money(inside[k].price)) \(inside[k].label)").font(.system(size: 9, weight: .semibold)).foregroundStyle(colorOf(inside[k].color))
                         }
                 }
                 ForEach(placed.indices, id: \.self) { k in
                     RuleMark(x: .value("i", placed[k].i))
-                        .foregroundStyle(placed[k].m.kind.color.opacity(near?.i == placed[k].i ? 0.95 : 0.5))
+                        .foregroundStyle(placed[k].m.shade.opacity(near?.i == placed[k].i ? 0.95 : 0.5))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
                         .annotation(position: .bottom, spacing: 1) {
-                            Text(placed[k].m.kind.letter).font(.system(size: 8, weight: .heavy)).foregroundStyle(placed[k].m.kind.color)
+                            Text(placed[k].m.kind.letter).font(.system(size: 8, weight: .heavy)).foregroundStyle(placed[k].m.shade)
                         }
                 }
                 if let h = hover, h < pts.count {
@@ -855,7 +867,7 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Stocks").font(.headline)
+                (Text("stock") + Text("bar").foregroundColor(upColor)).font(.headline)  // as on the web page
                 Spacer()
                 if let u = store.updated { Text("updated " + stamp(u, "HH:mm")).font(.caption2).foregroundStyle(.secondary) }
                 SettingsMenu(store: store)
@@ -1083,7 +1095,7 @@ func limited(_ b: Binding<String>) -> Binding<String> {
 // A colored dot for a menu label: a menu draws a symbol in one plain color, so this one is a fixed image.
 func dot(_ color: String) -> NSImage {
     let i = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: color)!
-        .withSymbolConfiguration(.init(pointSize: 14, weight: .regular).applying(.init(paletteColors: [NSColor(lineTint(color))])))!
+        .withSymbolConfiguration(.init(pointSize: 14, weight: .regular).applying(.init(paletteColors: [NSColor(colorOf(color))])))!
     i.isTemplate = false
     return i
 }
@@ -1229,6 +1241,18 @@ struct TickerDetail: View {
                 set: { if i < t[keyPath: list].count { t[keyPath: list][i] = $0 } })
     }
 
+    // A colored dot that opens a menu of the colors; a check on the one in use.
+    func colorMenu(_ color: Binding<String>, _ names: [String]) -> some View {
+        Menu {
+            ForEach(names, id: \.self) { c in
+                Toggle(isOn: Binding(get: { color.wrappedValue == c }, set: { if $0 { color.wrappedValue = c } })) {
+                    Label { Text(c.capitalized) } icon: { Image(nsImage: dot(c)) }
+                }
+            }
+        } label: { Image(nsImage: dot(color.wrappedValue)) }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Color")
+    }
+
     func minus(_ remove: @escaping () -> Void) -> some View {
         Button(action: remove) { Image(systemName: "minus.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.borderless).help("Remove")
     }
@@ -1245,14 +1269,7 @@ struct TickerDetail: View {
                     ForEach(Array(t.lines.indices), id: \.self) { i in
                         HStack {
                             let ln = at(\.lines, i, Line(price: 1, label: ""))
-                            Menu {
-                                ForEach(lineColorNames, id: \.self) { c in
-                                    Toggle(isOn: Binding(get: { ln.wrappedValue.color == c }, set: { if $0 { ln.wrappedValue.color = c } })) {
-                                        Label { Text(c.capitalized) } icon: { Image(nsImage: dot(c)) }
-                                    }
-                                }
-                            } label: { Image(nsImage: dot(ln.wrappedValue.color)) }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Line color")
+                            colorMenu(ln.color, lineColorNames)
                             TextField("Price", value: ln.price, format: .number).frame(width: 90)
                             TextField("Label", text: limited(at(\.lines, i, Line(price: 1, label: "")).label), prompt: Text("Label, like buy below (30 characters)"))
                             minus { t.lines.remove(at: i) }
@@ -1265,6 +1282,7 @@ struct TickerDetail: View {
                     ForEach(Array(t.events.indices), id: \.self) { i in
                         let e = at(\.events, i, Marker(t: Date(), label: "", kind: .event))
                         HStack {
+                            colorMenu(e.color, eventColorNames)
                             DatePicker("Date", selection: e.t, displayedComponents: .date).frame(width: 120)
                             TextField("Label", text: limited(e.label), prompt: Text("Label, like earnings (30 characters)"))
                             minus { t.events.remove(at: i) }
@@ -1444,6 +1462,13 @@ if args.contains("--check") {
     precondition(col.error == nil && col.tickers[0].lines.map(\.color) == ["red", "yellow", "blue", "yellow"]
         && col.tickers[0].lines.map(\.label) == ["sell above", "buy", "", "tip (pink)"], "line colors read")
     precondition(configText(parseConfig(configText(col))) == configText(col) && configText(col).contains("- 150 sell above (red)\n") && configText(col).contains("- 100 (blue)\n"), "line colors written")
+    // Event colors: orange is the default; blue and yellow belong to dividends and splits, so they stay in the label.
+    let ec = parseConfig("tickers:\n- A:\n    events:\n      - 2026-12-23 Vest (Green)\n      - 2026-12-24 bought\n      - 2026-12-25 note (blue)\n      - 2026-12-26 (pink)\n")
+    precondition(ec.error == nil && ec.tickers[0].events.map(\.color) == ["green", "orange", "orange", "pink"]
+        && ec.tickers[0].events.map(\.label) == ["Vest", "bought", "note (blue)", "Event"], "event colors read")
+    precondition(configText(parseConfig(configText(ec))) == configText(ec) && configText(ec).contains("- 2026-12-23 Vest (green)\n"), "event colors written")
+    var lit2 = Config(); lit2.tickers = [Ticker(symbol: "A", events: [Marker(t: Date(), label: "bonus (red)", kind: .event)])]
+    precondition(parseConfig(configText(lit2)).tickers[0].events[0].label == "bonus (red)", "an event label that ends like a color")
     // An event after the last price cannot sit on the chart: it shows as text, nearest first.
     let evDay = dayFormat.date(from: "2026-12-19")!, ev = { (n: Int) in Calendar.current.date(byAdding: .day, value: n, to: evDay)! }
     let soon = upcoming([Marker(t: ev(10), label: "late", kind: .event), Marker(t: ev(-3), label: "past", kind: .event),
