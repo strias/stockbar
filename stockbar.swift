@@ -791,6 +791,11 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         host.sizingOptions = .preferredContentSize  // the popover follows the open and closed chart
         popover.contentViewController = host
         popover.behavior = .transient
+        // .transient misses a click on another app's menu bar item (Wi-Fi, Control Center).
+        // A global monitor sees clicks in other apps only, so a click in the panel does not close it.
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            if let p = self?.popover, p.isShown { p.performClose(nil) }
+        }
         popover.appearance = NSAppearance(named: .darkAqua)
         store.onTitle = { [weak self] in self?.title = $0; self?.showTitle() }
         store.onAlert = { [weak self] in self?.notify($0, $1) }
