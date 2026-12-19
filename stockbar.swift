@@ -562,8 +562,9 @@ struct RowView: View {
                     Spacer(minLength: 4)
                     HStack(spacing: columnGap) {
                         if let q {
-                            Text(String(format: "%.2f", q.price)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
-                                .lineLimit(1).minimumScaleFactor(0.7)  // a 6-digit price (BRK-A) gets smaller, not two lines
+                            // No cents from 100,000 up (BRK-A), so the price fits its column; a shrink setting also shrank 120.46.
+                            Text(String(format: q.price >= 100_000 ? "%.0f" : "%.2f", q.price)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                                .lineLimit(1)
                                 .frame(width: priceWidth, alignment: .trailing)
                             ForEach(store.config.columns, id: \.self) { pctCell(columnChange($0, q)) }
                         } else {
