@@ -563,6 +563,7 @@ struct RowView: View {
                     HStack(spacing: columnGap) {
                         if let q {
                             Text(String(format: "%.2f", q.price)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                                .lineLimit(1).minimumScaleFactor(0.7)  // a 6-digit price (BRK-A) gets smaller, not two lines
                                 .frame(width: priceWidth, alignment: .trailing)
                             ForEach(store.config.columns, id: \.self) { pctCell(columnChange($0, q)) }
                         } else {
