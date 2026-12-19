@@ -993,75 +993,131 @@ let settingsArgs = Array(CommandLine.arguments.drop { $0 != "--settings" }.dropF
 
 struct SettingsView: View {
     @ObservedObject var m: SettingsModel
+    @ObservedObject var store: Store
     @State private var tab = settingsArgs.contains("general") ? 1 : 0
 
     var body: some View {
         VStack(spacing: 0) {
+            Picker("", selection: $tab) { Text("Tickers").tag(0); Text("General").tag(1) }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 220).padding(.vertical, 12)
             if let e = m.error {
-                HStack {
+                HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text("\(e). Correct the file, then come back to this window.").textSelection(.enabled)
+                    Text("\(e). Correct the file, then come back to this window.").font(.callout).textSelection(.enabled)
                     Spacer()
                     Button("Open file") { openConfigFile() }
                 }
-                .padding(12)
-                Divider()
+                .padding(10).background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8)).padding(.horizontal, 16).padding(.bottom, 10)
             }
-            TabView(selection: $tab) {
-                TickersTab(m: m).tabItem { Text("Tickers") }.tag(0)
-                GeneralTab(m: m).tabItem { Text("General") }.tag(1)
+            Divider()
+            Group {
+                if tab == 0 { TickersTab(m: m, store: store) } else { GeneralTab(m: m) }
             }
-            .padding(12)
             .disabled(m.error != nil)
             if let p = m.problem {
-                Text("Not saved: \(p)").font(.callout).foregroundStyle(.orange).padding(.bottom, 10)
+                Divider()
+                Label("Not saved: \(p)", systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange).padding(8)
             }
         }
-        .frame(width: 680, height: 500)
+        .frame(width: 720, height: 520)
     }
+}
+
+// A section title with one line of explanation under it.
+func sectionTitle(_ title: String, _ why: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+        Text(why).font(.caption).fontWeight(.regular).foregroundStyle(.secondary)
+    }
+}
+
+// A count with an icon, for the ticker list: how many lines, events or alerts a ticker has.
+func countBadge(_ icon: String, _ n: Int) -> some View {
+    Label("\(n)", systemImage: icon).labelStyle(.titleAndIcon).font(.caption2).foregroundStyle(.secondary).opacity(n > 0 ? 1 : 0)
 }
 
 struct TickersTab: View {
     @ObservedObject var m: SettingsModel
+    @ObservedObject var store: Store
     @State private var selected: String? = settingsArgs.first { $0 != "general" }
     @State private var query = ""
     @State private var found: [Found] = []
     @State private var pending: DispatchWorkItem?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                TextField("Find a ticker: name or symbol", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { add(found.first?.symbol ?? query) }
-                    .onChange(of: query) { _, q in find(q) }
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Add a ticker: name or symbol", text: $query)
+                        .textFieldStyle(.plain)
+                        .onSubmit { add(found.first?.symbol ?? query) }
+                        .onChange(of: query) { _, q in find(q) }
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+                .padding(10)
                 if !found.isEmpty {
                     List(found, id: \.symbol) { f in
                         Button { add(f.symbol) } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                HStack { Text(f.symbol).bold(); Spacer(); Text(f.kind.capitalized).font(.caption).foregroundStyle(.secondary) }
-                                Text("\(f.name) · \(f.exchange)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(f.symbol).font(.system(size: 13, weight: .semibold))
+                                    Text(f.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                                Text("\(f.kind.capitalized) · \(f.exchange)").font(.caption2).foregroundStyle(.secondary)
+                                Image(systemName: "plus.circle.fill").foregroundStyle(.tint)
                             }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
-                    .frame(height: 170)
-                }
-                List(selection: $selected) {
-                    ForEach(m.config.tickers, id: \.symbol) { t in Text(t.symbol).tag(t.symbol) }
+                    .listStyle(.plain).scrollContentBackground(.hidden)
+                } else {
+                    List(selection: $selected) {
+                        ForEach(m.config.tickers, id: \.symbol) { t in
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(t.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+                                    Text(store.quotes[t.symbol]?.name ?? " ").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                countBadge("ruler", t.lines.count)
+                                countBadge("calendar", t.events.count)
+                                countBadge("bell", t.alerts.count)
+                                Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).help("Drag to reorder")
+                            }
+                            .padding(.vertical, 3)
+                            .tag(t.symbol)
+                        }
                         .onMove { m.config.tickers.move(fromOffsets: $0, toOffset: $1) }
-                }
-                HStack {
-                    Button("Remove") { remove() }.disabled(selected == nil)
-                    Text("Drag to change the order. The first shows in the menu bar.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .listStyle(.sidebar).scrollContentBackground(.hidden)
+                    Divider()
+                    HStack {
+                        Button { remove() } label: { Image(systemName: "minus") }
+                            .buttonStyle(.borderless).disabled(selected == nil).help("Remove the selected ticker")
+                        Spacer()
+                        Text("Drag to reorder. The first is in the menu bar.").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 7)
                 }
             }
-            .frame(width: 250)
+            .frame(width: 270)
+            .background(.black.opacity(0.12))
+            Divider()
             if let i = m.config.tickers.firstIndex(where: { $0.symbol == selected }) {
-                TickerDetail(t: $m.config.tickers[i])
+                TickerDetail(t: $m.config.tickers[i], name: store.quotes[m.config.tickers[i].symbol]?.name ?? "")
             } else {
-                Text("Select a ticker to add lines, events and alerts.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 8) {
+                    Image(systemName: "chart.xyaxis.line").font(.system(size: 30)).foregroundStyle(.tertiary)
+                    Text("Select a ticker to add price lines, events and alerts.").foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -1088,6 +1144,7 @@ struct TickersTab: View {
 
 struct TickerDetail: View {
     @Binding var t: Ticker
+    let name: String
 
     // Bindings that check the index: a row removed while SwiftUI still draws it must not crash.
     func at<T>(_ list: WritableKeyPath<Ticker, [T]>, _ i: Int, _ empty: T) -> Binding<T> {
@@ -1095,50 +1152,62 @@ struct TickerDetail: View {
                 set: { if i < t[keyPath: list].count { t[keyPath: list][i] = $0 } })
     }
 
+    func minus(_ remove: @escaping () -> Void) -> some View {
+        Button(action: remove) { Image(systemName: "minus.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.borderless).help("Remove")
+    }
+
     var body: some View {
-        Form {
-            Section {
-                ForEach(Array(t.lines.indices), id: \.self) { i in
-                    HStack {
-                        TextField("Price", value: at(\.lines, i, Line(price: 1, label: "")).price, format: .number).frame(width: 100)
-                        TextField("Label", text: at(\.lines, i, Line(price: 1, label: "")).label)
-                        Button { t.lines.remove(at: i) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
-                    }
-                    .labelsHidden()
-                }
-                Button("Add a line") { t.lines.append(Line(price: 100, label: "")) }
-            } header: { Text("\(t.symbol): lines on the chart") }
-            Section("Events on the chart") {
-                ForEach(Array(t.events.indices), id: \.self) { i in
-                    let e = at(\.events, i, Marker(t: Date(), label: "", kind: .event))
-                    HStack {
-                        DatePicker("Date", selection: e.t, displayedComponents: .date).frame(width: 130)
-                        TextField("Label", text: e.label)
-                        Button { t.events.remove(at: i) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
-                    }
-                    .labelsHidden()
-                }
-                Button("Add an event") { t.events.append(Marker(t: Calendar.current.startOfDay(for: Date()), label: "Event", kind: .event)) }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(t.symbol).font(.title2.bold())
+                if !name.isEmpty { Text(name).foregroundStyle(.secondary) }
             }
-            Section("Alerts (a notification)") {
-                ForEach(Array(t.alerts.indices), id: \.self) { i in
-                    let r = at(\.alerts, i, Rule.above(1))
-                    HStack {
-                        Picker("When", selection: Binding(get: { r.wrappedValue.kind }, set: { r.wrappedValue = Rule($0, r.wrappedValue.value) })) {
-                            Text("Price above").tag("above"); Text("Price below").tag("below"); Text("Day move, up or down, of").tag("move")
+            .padding(.horizontal, 20).padding(.top, 16)
+            Form {
+                Section {
+                    ForEach(Array(t.lines.indices), id: \.self) { i in
+                        HStack {
+                            TextField("Price", value: at(\.lines, i, Line(price: 1, label: "")).price, format: .number).frame(width: 90)
+                            TextField("Label", text: at(\.lines, i, Line(price: 1, label: "")).label, prompt: Text("Label, like buy below"))
+                            minus { t.lines.remove(at: i) }
                         }
-                        .frame(width: 200)
-                        TextField("Value", value: Binding(get: { r.wrappedValue.value }, set: { r.wrappedValue = Rule(r.wrappedValue.kind, $0) }), format: .number).frame(width: 100)
-                        Text(r.wrappedValue.kind == "move" ? "%" : "").foregroundStyle(.secondary)
-                        Spacer()
-                        Button { t.alerts.remove(at: i) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                        .labelsHidden()
                     }
-                    .labelsHidden()
-                }
-                Button("Add an alert") { t.alerts.append(.move(5)) }
+                    Button { t.lines.append(Line(price: 100, label: "")) } label: { Label("Add a price line", systemImage: "plus") }.buttonStyle(.borderless)
+                } header: { sectionTitle("Price lines", "A dashed line on the chart at this price.") }
+                Section {
+                    ForEach(Array(t.events.indices), id: \.self) { i in
+                        let e = at(\.events, i, Marker(t: Date(), label: "", kind: .event))
+                        HStack {
+                            DatePicker("Date", selection: e.t, displayedComponents: .date).frame(width: 120)
+                            TextField("Label", text: e.label, prompt: Text("Label, like earnings"))
+                            minus { t.events.remove(at: i) }
+                        }
+                        .labelsHidden()
+                    }
+                    Button { t.events.append(Marker(t: Calendar.current.startOfDay(for: Date()), label: "Event", kind: .event)) } label: { Label("Add an event", systemImage: "plus") }.buttonStyle(.borderless)
+                } header: { sectionTitle("Events", "A marker on the chart at this date.") }
+                Section {
+                    ForEach(Array(t.alerts.indices), id: \.self) { i in
+                        let r = at(\.alerts, i, Rule.above(1))
+                        HStack {
+                            Picker("When", selection: Binding(get: { r.wrappedValue.kind }, set: { r.wrappedValue = Rule($0, r.wrappedValue.value) })) {
+                                Text("Price above").tag("above"); Text("Price below").tag("below"); Text("Day move of").tag("move")
+                            }
+                            .frame(width: 150)
+                            TextField("Value", value: Binding(get: { r.wrappedValue.value }, set: { r.wrappedValue = Rule(r.wrappedValue.kind, $0) }), format: .number).frame(width: 90)
+                            Text(r.wrappedValue.kind == "move" ? "% up or down" : "").font(.callout).foregroundStyle(.secondary).fixedSize()
+                            Spacer()
+                            minus { t.alerts.remove(at: i) }
+                        }
+                        .labelsHidden()
+                    }
+                    Button { t.alerts.append(.move(5)) } label: { Label("Add an alert", systemImage: "plus") }.buttonStyle(.borderless)
+                } header: { sectionTitle("Alerts", "A macOS notification. Above and below notify when the price crosses the value; a day move notifies once a day.") }
             }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -1158,25 +1227,28 @@ struct GeneralTab: View {
 
     var body: some View {
         Form {
-            Section("Change columns in each row") {
+            Section {
                 ForEach(0..<3, id: \.self) { i in
-                    Picker(["First", "Second", "Third"][i], selection: column(i)) {
+                    Picker(["First column", "Second column", "Third column"][i], selection: column(i)) {
                         if i > 0 { Text("None").tag("") }
                         ForEach(columnLabels, id: \.self) { Text($0).tag($0) }
                     }
                     .disabled(i > m.config.columns.count)
                 }
-            }
-            Section("Refresh") {
-                Stepper(value: $m.config.refresh, in: 30...3600, step: 30) { Text("Every \(Int(m.config.refresh)) seconds") }
-            }
-            Section("Chart") {
-                Picker("Range when you open a chart", selection: $m.config.range) {
+            } header: { Text("Panel columns") } footer: { Text("The change of each ticker over these periods, in each row of the panel.").font(.caption).foregroundStyle(.secondary) }
+            Section {
+                Picker("Default chart range", selection: $m.config.range) {
                     ForEach(ranges, id: \.code) { Text($0.label).tag($0.code) }
                 }
-            }
+            } header: { Text("Chart") } footer: { Text("A chart opens with this range. In the panel you can change the range of an open chart.").font(.caption).foregroundStyle(.secondary) }
+            Section {
+                Stepper(value: $m.config.refresh, in: 30...3600, step: 30) {
+                    Text("Every \(Int(m.config.refresh) / 60 > 0 && Int(m.config.refresh) % 60 == 0 ? "\(Int(m.config.refresh) / 60) min" : "\(Int(m.config.refresh)) s")")
+                }
+            } header: { Text("Refresh") } footer: { Text("How often stockbar gets new prices. A panel open also gets them.").font(.caption).foregroundStyle(.secondary) }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -1186,7 +1258,7 @@ func showSettings(_ store: Store) {
     if settingsWindow == nil {
         let m = SettingsModel()
         m.onSaved = { store.refresh() }
-        let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(m: m)))
+        let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(m: m, store: store)))
         w.title = "stockbar Settings"
         w.styleMask = [.titled, .closable, .miniaturizable]
         w.isReleasedWhenClosed = false
