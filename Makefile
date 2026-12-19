@@ -29,7 +29,13 @@ uninstall: build
 	$(BIN) --uninstall
 
 # The release files, stockbar.dmg, stockbar-macos.zip and their SHA256SUMS (upload all three): stockbar.app for Apple silicon and Intel, macOS 14 or later.
+# A release needs a "Developer ID Application" certificate in the keychain and notary
+# credentials saved once with: xcrun notarytool store-credentials stockbar --team-id <team>
+SIGN = $(shell security find-identity -v -p codesigning | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
+NOTARY = stockbar
+
 dist:
+	@test -n "$(SIGN)" || { echo "No Developer ID Application certificate in the keychain"; exit 1; }
 	rm -rf dist && mkdir -p dist/stockbar.app/Contents/MacOS
 	swiftc -O -target arm64-apple-macos14 stockbar.swift -o dist/arm64
 	swiftc -O -target x86_64-apple-macos14 stockbar.swift -o dist/x86_64
@@ -37,9 +43,15 @@ dist:
 	rm dist/arm64 dist/x86_64
 	cp Info.plist dist/stockbar.app/Contents/Info.plist
 	mkdir -p dist/stockbar.app/Contents/Resources && cp art/AppIcon.icns dist/stockbar.app/Contents/Resources/
-	codesign --force --sign - dist/stockbar.app
-	cd dist && ditto -c -k --keepParent stockbar.app stockbar-macos.zip
+	codesign --force --options runtime --timestamp --sign "$(SIGN)" dist/stockbar.app
 	art/dmg.sh
+	codesign --force --timestamp --sign "$(SIGN)" dist/stockbar.dmg
+	# Apple checks the dmg and the app in it; the ticket is then stapled to both, so they open offline too.
+	xcrun notarytool submit dist/stockbar.dmg --keychain-profile "$(NOTARY)" --wait
+	xcrun stapler staple dist/stockbar.dmg
+	xcrun stapler staple dist/stockbar.app
+	spctl -a -vv -t install dist/stockbar.dmg
+	cd dist && ditto -c -k --keepParent stockbar.app stockbar-macos.zip
 	cd dist && shasum -a 256 stockbar.dmg stockbar-macos.zip > SHA256SUMS && cat SHA256SUMS
 
 .PHONY: build check run install uninstall dist
