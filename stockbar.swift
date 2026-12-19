@@ -110,6 +110,27 @@ func fetch(_ symbol: String, _ range: String, _ interval: String, done: @escapin
     get(u) { done($0.flatMap(parse)) }
 }
 
+// Ticker search for the Settings window: the Yahoo search endpoint, no key needed (2026-12-19).
+struct Found { let symbol, name, kind, exchange: String }
+
+func searchURL(_ q: String) -> URL {
+    let e = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+    return URL(string: "https://query1.finance.yahoo.com/v1/finance/search?q=\(e)&quotesCount=8&newsCount=0")!
+}
+
+func parseSearch(_ data: Data) -> [Found] {
+    let quotes = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["quotes"] as? [[String: Any]] ?? []
+    return quotes.compactMap { q in
+        guard let s = q["symbol"] as? String, isTicker(s) else { return nil }  // only what the config can hold
+        return Found(symbol: s, name: (q["shortname"] ?? q["longname"]) as? String ?? "",
+                     kind: q["quoteType"] as? String ?? "", exchange: q["exchDisp"] as? String ?? "")
+    }
+}
+
+func search(_ q: String, done: @escaping ([Found]) -> Void) {
+    get(searchURL(q)) { done($0.map(parseSearch) ?? []) }
+}
+
 func wait<T>(_ start: (@escaping (T?) -> Void) -> Void) -> T? {
     let sem = DispatchSemaphore(value: 0)
     var out: T?
@@ -1026,6 +1047,7 @@ if args.contains("--check") {
     m.saveNow()
     precondition(m.error != nil && (try! Data(contentsOf: tmp)) == before, "a file with an error is not written")
     try? FileManager.default.removeItem(at: tmp)
+    precondition(searchURL("s&p 500").absoluteString.contains("q=s%26p%20500"), "search query encoding")
     precondition(parseConfig("columns: ytd, 1D\n").columns == ["YTD", "1D"] && parseConfig("").columns == ["1D", "1M", "6M"], "columns")
     precondition(parseConfig("columns: 1D, 1M, 6M, 1Y\n").error != nil && parseConfig("columns: 2W\n").error != nil && parseConfig("columns: 1D, 1D\n").error != nil, "bad columns")
     precondition(quoteRange(["1D"]) == "1mo" && quoteRange(["6M", "1D"]) == "1y" && quoteRange(["1Y"]) == "2y", "quote range")
@@ -1083,6 +1105,9 @@ if args.contains("--check") {
                 if !(abs(ours - theirs) <= 0.01) { print("  differs"); failed = true }
             }
         }
+        let found = wait({ done in search("oracle") { done($0) } }) ?? []
+        print("search oracle: " + found.prefix(3).map { "\($0.symbol) (\($0.name), \($0.kind), \($0.exchange))" }.joined(separator: ", "))
+        if !found.contains(where: { $0.symbol == "ORCL" }) { print("  ORCL not found"); failed = true }
         for r in ranges {
             let n = wait({ fetch(t, r.code, r.interval, done: $0) })?.points.count ?? 0
             print("\(t) \(r.label): \(n) points")
