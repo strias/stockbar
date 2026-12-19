@@ -43,8 +43,8 @@ The settings live in a plain file, `~/Library/Application Support/stockbar/confi
 tickers:
   - AAPL
   - NVDA:
-      lines:            # a dashed line on the chart: price, then a label
-        - 120 buy below
+      lines:            # a dashed line on the chart: price, a label, then a color if you want one
+        - 120 buy below (green)   # yellow, red, green, blue or purple; none is yellow
       events:           # a marker on the chart: date, then a label
         - 2025-06-10 bought
       alerts:           # a macOS notification

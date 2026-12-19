@@ -149,7 +149,10 @@ let dayFormat: DateFormatter = {
 
 // MARK: configuration
 
-struct Line { var price: Double; var label: String }
+struct Line { var price: Double; var label: String; var color = "yellow" }
+
+// The colors a price line can have. In the file the color ends the label: "- 150 sell above (red)".
+let lineColorNames = ["yellow", "red", "green", "blue", "purple"]
 
 // The shortest exact text of a number: 150, 863237.5, 0.25 (%g writes 863238).
 func num(_ x: Double) -> String { x == x.rounded() && abs(x) < 1e15 ? String(Int(x)) : "\(x)" }
@@ -224,7 +227,13 @@ func parseConfig(_ text: String) -> Config {
             case "lines":
                 guard let p = Double(parts[0].replacingOccurrences(of: "$", with: "").replacingOccurrences(of: ",", with: "")), p > 0
                 else { return fail("a line needs a price first, like \"- 150 cost basis\"") }
-                c.tickers[i].lines.append(Line(price: p, label: rest))
+                var label = rest, color = "yellow"
+                if let r = rest.range(of: #"(^|\s)\(([A-Za-z]+)\)$"#, options: .regularExpression),
+                   case let w = rest[r].trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased(), lineColorNames.contains(w) {
+                    color = w
+                    label = rest[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
+                }
+                c.tickers[i].lines.append(Line(price: p, label: label, color: color))
             case "events":
                 guard let d = dayFormat.date(from: parts[0]) else { return fail("an event needs a date first, like \"- 2025-09-15 RSU vest\"") }
                 c.tickers[i].events.append(Marker(t: d, label: rest.isEmpty ? "Event" : rest, kind: .event))
@@ -291,7 +300,7 @@ func configText(_ c: Config) -> String {
     for t in c.tickers {
         if t.lines.isEmpty && t.events.isEmpty && t.alerts.isEmpty { o += "  - \(t.symbol)\n"; continue }
         o += "  - \(t.symbol):\n"
-        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), $0.label) }.joined() }
+        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), String($0.label.prefix(200)) + ($0.color == "yellow" ? "" : " (\($0.color))")) }.joined() }
         if !t.events.isEmpty { o += "      events:\n" + t.events.map { item(dayFormat.string(from: $0.t), $0.label) }.joined() }
         if !t.alerts.isEmpty { o += "      alerts:\n" + t.alerts.map { item($0.text, "") }.joined() }
     }
@@ -317,8 +326,8 @@ tickers:
   - AAPL
   - MSFT
   - NVDA:
-      lines:            # a dashed line on the chart: price, then a label
-        - 120 buy below
+      lines:            # a dashed line on the chart: price, a label, then a color if you want one
+        - 120 buy below (green)   # yellow, red, green, blue or purple; none is yellow
       events:           # a marker on the chart: date, then a label
         - 2025-06-10 bought
       alerts:           # a macOS notification
@@ -526,7 +535,15 @@ func openConfigFile() {
 // MARK: views
 
 let upColor = Color(red: 0.0, green: 0.80, blue: 0.47), downColor = Color(red: 1.0, green: 0.30, blue: 0.30)
-let lineColor = Color(red: 1.0, green: 0.80, blue: 0.35)
+func lineTint(_ name: String) -> Color {
+    switch name {
+    case "red": Color(red: 1.0, green: 0.42, blue: 0.42)
+    case "green": Color(red: 0.30, green: 0.85, blue: 0.55)
+    case "blue": Color(red: 0.40, green: 0.65, blue: 1.0)
+    case "purple": Color(red: 0.75, green: 0.55, blue: 1.0)
+    default: Color(red: 1.0, green: 0.80, blue: 0.35)
+    }
+}
 func tone(_ v: Double) -> Color { v >= 0 ? upColor : downColor }
 func pct(_ v: Double) -> String { String(format: "%+.2f%%", v) }
 func stamp(_ d: Date, _ f: String) -> String { let x = DateFormatter(); x.dateFormat = f; return x.string(from: d) }
@@ -588,7 +605,9 @@ struct ChartView: View {
                 if let n = near {
                     Text("\(n.m.kind.letter)  \(stamp(n.m.t, "d MMM yyyy")) · \(n.m.label)").foregroundStyle(n.m.kind.color)
                 } else if !outside.isEmpty {
-                    Text(outside.map { "\($0.price > hi ? "↑" : "↓") \(money($0.price)) \($0.label)" }.joined(separator: "   ")).foregroundStyle(lineColor)
+                    outside.enumerated().reduce(Text("")) { t, e in
+                        t + Text((e.offset > 0 ? "   " : "") + "\(e.element.price > hi ? "↑" : "↓") \(money(e.element.price)) \(e.element.label)").foregroundColor(lineTint(e.element.color))
+                    }
                 } else {
                     Text(" ")
                 }
@@ -607,9 +626,9 @@ struct ChartView: View {
                 }
                 ForEach(inside.indices, id: \.self) { k in
                     RuleMark(y: .value("line", inside[k].price))
-                        .foregroundStyle(lineColor.opacity(0.85)).lineStyle(StrokeStyle(lineWidth: 1, dash: [6, 3]))
+                        .foregroundStyle(lineTint(inside[k].color).opacity(0.85)).lineStyle(StrokeStyle(lineWidth: 1, dash: [6, 3]))
                         .annotation(position: .top, alignment: .leading, spacing: 1) {
-                            Text("\(money(inside[k].price)) \(inside[k].label)").font(.system(size: 9, weight: .semibold)).foregroundStyle(lineColor)
+                            Text("\(money(inside[k].price)) \(inside[k].label)").font(.system(size: 9, weight: .semibold)).foregroundStyle(lineTint(inside[k].color))
                         }
                 }
                 ForEach(placed.indices, id: \.self) { k in
@@ -859,8 +878,19 @@ func showAbout() {
         credits.append(NSAttributedString(string: "\n", attributes: base))
     }
     credits.append(NSAttributedString(string: "\nPrices from Yahoo Finance. Not affiliated with Yahoo.\nMIT License.", attributes: base))
-    NSApp.activate(ignoringOtherApps: true)
-    NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+    inFront { NSApp.orderFrontStandardAboutPanel(options: [.credits: credits]) }
+}
+
+// Shows a window from the gear menu in front of other apps. It closes the panel and waits until the
+// menu is gone; macOS 14 can refuse or delay the activation of a menu bar app, so orderFrontRegardless
+// puts the new window (normal level, not the status item or the panel) in front anyway.
+func inFront(_ show: @escaping () -> Void) {
+    (NSApp.delegate as? App)?.popover.performClose(nil)
+    DispatchQueue.main.async {
+        NSApp.activate()
+        show()
+        (NSApp.keyWindow ?? NSApp.windows.last { $0.isVisible && $0.level == .normal })?.orderFrontRegardless()
+    }
 }
 
 // The picture renderer of --snapshot cannot draw an AppKit menu button: it draws the icon only.
@@ -1029,6 +1059,14 @@ func limited(_ b: Binding<String>) -> Binding<String> {
     Binding(get: { b.wrappedValue }, set: { b.wrappedValue = String($0.prefix(labelLimit)) })
 }
 
+// A colored dot for a menu label: a menu draws a symbol in one plain color, so this one is a fixed image.
+func dot(_ color: String) -> NSImage {
+    let i = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: color)!
+        .withSymbolConfiguration(.init(pointSize: 14, weight: .regular).applying(.init(paletteColors: [NSColor(lineTint(color))])))!
+    i.isTemplate = false
+    return i
+}
+
 // A section title with one line of explanation under it.
 func sectionTitle(_ title: String, _ why: String) -> some View {
     VStack(alignment: .leading, spacing: 2) {
@@ -1183,7 +1221,14 @@ struct TickerDetail: View {
                 Section {
                     ForEach(Array(t.lines.indices), id: \.self) { i in
                         HStack {
-                            TextField("Price", value: at(\.lines, i, Line(price: 1, label: "")).price, format: .number).frame(width: 90)
+                            let ln = at(\.lines, i, Line(price: 1, label: ""))
+                            Menu {
+                                ForEach(lineColorNames, id: \.self) { c in
+                                    Button { ln.wrappedValue.color = c } label: { Label(c.capitalized, systemImage: ln.wrappedValue.color == c ? "checkmark.circle.fill" : "circle.fill") }
+                                }
+                            } label: { Image(nsImage: dot(ln.wrappedValue.color)) }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Line color")
+                            TextField("Price", value: ln.price, format: .number).frame(width: 90)
                             TextField("Label", text: limited(at(\.lines, i, Line(price: 1, label: "")).label), prompt: Text("Label, like buy below (30 characters)"))
                             minus { t.lines.remove(at: i) }
                         }
@@ -1284,14 +1329,7 @@ func showSettings(_ store: Store) {
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in m.saveNow() }
         settingsWindow = w
     }
-    // From the gear menu: close the panel, and wait until the menu is gone. macOS 14 can refuse or
-    // delay the activation of a menu bar app, so orderFrontRegardless puts the window in front anyway.
-    (NSApp.delegate as? App)?.popover.performClose(nil)
-    DispatchQueue.main.async {
-        NSApp.activate()
-        settingsWindow?.makeKeyAndOrderFront(nil)
-        settingsWindow?.orderFrontRegardless()
-    }
+    inFront { settingsWindow?.makeKeyAndOrderFront(nil); settingsWindow?.orderFrontRegardless() }
 }
 
 // A menu bar app has no menu bar of its own, so text fields get no ⌘C, ⌘V, ⌘A or ⌘W without this menu.
@@ -1376,6 +1414,11 @@ if args.contains("--check") {
     precondition(again.tickers.map(\.symbol) == ["AAPL", "VOO"] && again.tickers[0].lines[0].price == 863237.5 && again.tickers[0].lines[0].label == "a b"
         && again.tickers[0].events[0].label == "x" && again.tickers[0].alerts.map(\.text) == ["above 863237.5", "move 5%"]
         && again.refresh == 60 && again.columns == ["YTD", "1D"] && again.range == "1y", "round trip values")
+    // Line colors: "(red)" at the end of the label; none is yellow; an unknown word stays in the label.
+    let col = parseConfig("tickers:\n- A:\n    lines:\n      - 150 sell above (Red)\n      - 120 buy\n      - 100 (blue)\n      - 90 tip (pink)\n")
+    precondition(col.error == nil && col.tickers[0].lines.map(\.color) == ["red", "yellow", "blue", "yellow"]
+        && col.tickers[0].lines.map(\.label) == ["sell above", "buy", "", "tip (pink)"], "line colors read")
+    precondition(configText(parseConfig(configText(col))) == configText(col) && configText(col).contains("- 150 sell above (red)\n") && configText(col).contains("- 100 (blue)\n"), "line colors written")
     var hash = Config(); hash.tickers = [Ticker(symbol: "A", lines: [Line(price: 1, label: "lot #2\nnext")])]
     precondition(parseConfig(configText(hash)).tickers[0].lines[0].label == "lot no.2 next", "a # or a new line in a label")
     let ex = configText(parseConfig(exampleConfig))
