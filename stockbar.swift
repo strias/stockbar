@@ -637,10 +637,10 @@ struct ChartView: View {
                 if let n = near {
                     Text("\(n.m.kind.letter)  \(stamp(n.m.t, "d MMM yyyy")) · \(n.m.label)").foregroundStyle(n.m.shade)
                 } else if !outside.isEmpty || !soon.isEmpty {
-                    // Lines far from the prices, then your events after the last price.
-                    let parts = outside.map { ("\($0.price > hi ? "↑" : "↓") \(money($0.price)) \($0.label)", colorOf($0.color)) }
-                        + soon.map { ("→ \(stamp($0.t, "MMM d")) · \($0.label)", $0.shade) }
-                    parts.enumerated().reduce(Text("")) { t, e in t + Text((e.offset > 0 ? "   " : "") + e.element.0).foregroundColor(e.element.1) }
+                    // Your events after the last price first, then lines far from the prices: the row is one line, and its end is cut.
+                    let parts = soon.map { ("→ \(stamp($0.t, "MMM d")) · \($0.label)", $0.shade) }
+                        + outside.map { ("\($0.price > hi ? "↑" : "↓") \(money($0.price)) \($0.label)", colorOf($0.color)) }
+                    parts.enumerated().reduce(Text("")) { t, e in Text("\(t)\(Text((e.offset > 0 ? "   " : "") + e.element.0).foregroundColor(e.element.1))") }
                 } else {
                     Text(" ")
                 }
@@ -867,7 +867,7 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                (Text("stock") + Text("bar").foregroundColor(upColor)).font(.headline)  // as on the web page
+                Text("stock\(Text("bar").foregroundColor(upColor))").font(.headline)  // as on the web page
                 Spacer()
                 if let u = store.updated { Text("updated " + stamp(u, "HH:mm")).font(.caption2).foregroundStyle(.secondary) }
                 SettingsMenu(store: store)
