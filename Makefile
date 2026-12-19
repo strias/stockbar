@@ -27,7 +27,7 @@ uninstall: build
 	-pkill -x stockbar
 	$(BIN) --uninstall
 
-# The release files, stockbar.dmg and stockbar-macos.zip: stockbar.app for Apple silicon and Intel, macOS 14 or later.
+# The release files, stockbar.dmg, stockbar-macos.zip and their SHA256SUMS (upload all three): stockbar.app for Apple silicon and Intel, macOS 14 or later.
 dist:
 	rm -rf dist && mkdir -p dist/stockbar.app/Contents/MacOS
 	swiftc -O -target arm64-apple-macos14 stockbar.swift -o dist/arm64
@@ -40,5 +40,6 @@ dist:
 	mkdir -p dist/dmg && cp -R dist/stockbar.app dist/dmg/ && ln -s /Applications dist/dmg/Applications
 	hdiutil create -quiet -volname stockbar -srcfolder dist/dmg -fs HFS+ -format UDZO dist/stockbar.dmg
 	rm -rf dist/dmg
+	cd dist && shasum -a 256 stockbar.dmg stockbar-macos.zip > SHA256SUMS && cat SHA256SUMS
 
 .PHONY: build check run install uninstall dist

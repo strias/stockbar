@@ -22,6 +22,8 @@ You need macOS 14 or later, on Apple silicon or Intel.
 4. Allow notifications when macOS asks, if you want alerts.
 5. In the gear menu at the top right of the panel, tick **Open at login**.
 
+To check a download: each release lists the SHA-256 of its files, and has them in `SHA256SUMS`. Put that file next to the download and run `shasum -a 256 -c SHA256SUMS`; the file must say OK.
+
 With Terminal instead (a `curl` download is not blocked):
 
 ```bash
