@@ -12,8 +12,12 @@ $(APP): stockbar.swift Info.plist art/AppIcon.icns
 	mv stockbar.new $(BIN)
 	codesign --force --sign - $(APP)
 
+# The self-checks need no network. check-live also asks Yahoo, and reads your config.
 check: build
 	$(BIN) --check
+
+check-live: build
+	$(BIN) --check live
 
 run: build
 	open $(APP)
@@ -54,4 +58,4 @@ dist:
 	cd dist && ditto -c -k --keepParent stockbar.app stockbar-macos.zip
 	cd dist && shasum -a 256 stockbar.dmg stockbar-macos.zip > SHA256SUMS && cat SHA256SUMS
 
-.PHONY: build check run install uninstall dist
+.PHONY: build check check-live run install uninstall dist

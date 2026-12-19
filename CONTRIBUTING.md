@@ -29,7 +29,7 @@ Open an issue before you write a large change, so that we can agree on the desig
 
 - **One file, no dependencies.** All the code is in `stockbar.swift`. Do not add packages or frameworks outside the macOS SDK.
 - **The YAML reader stays small.** It reads only the form in the README. Extend it only for a new setting.
-- **Privacy.** The app sends only ticker symbols, and only to Yahoo Finance. No analytics, no accounts, no other servers.
+- **Privacy.** The app sends only ticker symbols, and only to Yahoo Finance. One request a day to the GitHub releases of this project finds a newer version. No analytics, no accounts, no other servers.
 - **Keep it simple.** A small change that does one thing is easier to review and merge.
 
 Releases, signing and the web page are done by the maintainer; see [RELEASING.md](RELEASING.md).

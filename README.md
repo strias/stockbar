@@ -2,7 +2,9 @@
 
 # stockbar
 
-Stock prices and charts in the macOS menu bar. One Swift file, no dependencies, no account, no API key.
+Your stocks in the menu bar of your Mac: prices, charts, your own buy and sell lines, and alerts. Free, with no account.
+
+**[Download stockbar for macOS](https://github.com/strias/stockbar/releases/latest/download/stockbar.dmg)** · macOS 14 or later · [santiagotrias.com/stockbar](https://santiagotrias.com/stockbar/)
 
 <p align="center"><img src="docs/screenshot.png" width="380" alt="The stockbar panel with a one-year chart open"></p>
 
@@ -10,9 +12,11 @@ Stock prices and charts in the macOS menu bar. One Swift file, no dependencies, 
 - Click it for a panel with every ticker, a small chart of its day (the dashed line is the close before), its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
 - Click a row to open its chart. Switch between 1D, 5D, 1M, 6M, YTD, 1Y and 5Y. Hover to read the price at any point.
 - Add your own price lines and dated events to each chart, each in one of five colors. Dividends (blue) and splits (yellow) show automatically. A future event shows above the chart until its day comes.
+- Enter the shares you own and what you paid. The panel shows the value, the gain today and the total gain of each position and of all of them, and draws your cost on the chart. The eye button hides the amounts and keeps the percentages.
 - Change everything in a Settings window, with a ticker search. No need to edit a file.
-- Get a macOS notification when a price crosses a level, or when a stock moves a lot in one day.
-- Stocks, ETFs, mutual funds, indices, crypto and currencies: any symbol that Yahoo Finance knows.
+- Get a macOS notification when a price crosses a level, or when a stock moves a lot in one day. The bell on a price line in Settings adds the alert at that price.
+- Stocks, ETFs, mutual funds, indices, crypto and currencies: any symbol that Yahoo Finance knows. If your list has prices in more than one currency, each row shows its currency.
+- When a newer version is out, the panel and the gear menu show **Get version …**.
 
 ## Install
 
@@ -23,17 +27,6 @@ You need macOS 14 or later, on Apple silicon or Intel.
 3. Open stockbar from Applications. It shows in the menu bar, not in the Dock.
 4. Allow notifications when macOS asks, if you want alerts.
 5. In the gear menu at the top right of the panel, tick **Open at login**.
-
-To check a download: each release lists the SHA-256 of its files, and has them in `SHA256SUMS`. Put that file next to the download and run `shasum -a 256 -c SHA256SUMS`; the file must say OK.
-
-With Terminal instead (a `curl` download is not blocked):
-
-```bash
-cd /Applications
-curl -fL https://github.com/strias/stockbar/releases/latest/download/stockbar-macos.zip -o stockbar.zip
-unzip -oq stockbar.zip && rm stockbar.zip
-open stockbar.app
-```
 
 To remove it: untick **Open at login** in the gear menu, quit it, and delete the app. Your settings are in `~/Library/Application Support/stockbar/`.
 
@@ -50,6 +43,8 @@ The settings live in a plain file, `~/Library/Application Support/stockbar/confi
 tickers:
   - AAPL
   - NVDA:
+      holdings:         # what you own: shares, then the cost of one share; one line for each purchase
+        - 40 at 95.50
       lines:            # a dashed line on the chart: price, a label, then a color if you want one
         - 120 buy below (green)   # yellow, red, green, blue or purple; none is yellow
       events:           # a marker on the chart: date, a label, then a color if you want one
@@ -68,8 +63,12 @@ columns: 1D, 1M, 6M
 
 # Range of the chart when you open a ticker: 1d, 5d, 1mo, 6mo, ytd, 1y or 5y.
 default_range: 1mo
+
+# The menu bar shows: ticker (the first ticker and its change today) or holdings (the gain today of your holdings).
+menu_bar: ticker
 ```
 
+- Holdings have one total for each currency: the app does not convert currencies. The gain today is against the close before. With `menu_bar: holdings`, the menu bar shows the gain today of the first currency.
 - A line that is far from the prices of the chart shows as text above the chart, so the chart does not go flat.
 - The chips under the chart hide or show the dividends and your own marks. The Dividends chip shows only when the range has a dividend.
 - A price alert notifies when the price crosses its value. If the price is already past the value when you add the alert, it waits for the next cross. It can notify again after the price crosses back. A `move` alert notifies at most once a day. A ticker with alerts has a bell next to its name, and the menu bar shows a bell until you open the panel.
@@ -79,23 +78,38 @@ default_range: 1mo
 
 - **Where is the button?** On a MacBook with a notch, macOS hides menu bar items when the bar is full. stockbar asks for a place near the right side on its first start. Hold Cmd and drag the button to move it.
 - **How live is the data?** The app asks for new prices every `refresh_seconds` and each time you open the panel. Prices are for the regular session. Mutual funds get one price a day. Alerts can be as late as `refresh_seconds`.
+- **Old numbers.** If Yahoo does not answer for a ticker, its row keeps the last numbers. After two missed refreshes the row goes dim, and so does the menu bar title when it is the first ticker.
+- **Many tickers.** When the list is higher than the screen, the rows scroll.
 - **Data source.** Prices and dividends come from the public chart endpoint of Yahoo Finance. It is not an official API and it can change or stop. This project is not affiliated with Yahoo.
-- **Privacy.** The app sends only ticker symbols to Yahoo. It collects nothing. Your lines, events and alerts stay in your config file.
+- **Privacy.** The app sends only ticker symbols to Yahoo. One time a day it asks GitHub for the number of the latest version; it sends nothing about you. It collects nothing. Your holdings, lines, events and alerts stay in your config file.
+- **Alerts need the Mac awake.** stockbar checks at each refresh. After sleep it checks at the next refresh, so an alert can be late but it is not lost.
 - **Not financial advice.** The numbers can be late or wrong. Do not trade on them.
 
 ## Develop
 
-Everything is in [`stockbar.swift`](stockbar.swift). You need Xcode for `swiftc` and Swift Charts.
+One Swift file, no dependencies: everything is in [`stockbar.swift`](stockbar.swift). You need Xcode for `swiftc` and Swift Charts.
 
 ```bash
 make            # build stockbar.app
-make check      # self-checks, then live data for each ticker and range
+make check      # self-checks, with no network
+make check-live # the same, then live data from Yahoo for your tickers and each range
 make install    # open at login, and start it
 make dist       # dist/stockbar.dmg and dist/stockbar-macos.zip, for Apple silicon and Intel
 STOCKBAR_CONFIG=/tmp/test.yaml stockbar.app/Contents/MacOS/stockbar --snapshot out.png 1y   # draw the panel to a PNG
 ```
 
 The YAML reader handles only the form shown above. That is on purpose: it keeps the app free of dependencies.
+
+To check a download: each release lists the SHA-256 of its files, and has them in `SHA256SUMS`. Put that file next to the download and run `shasum -a 256 -c SHA256SUMS`; the file must say OK.
+
+To install with Terminal (a `curl` download is not blocked):
+
+```bash
+cd /Applications
+curl -fL https://github.com/strias/stockbar/releases/latest/download/stockbar-macos.zip -o stockbar.zip
+unzip -oq stockbar.zip && rm stockbar.zip
+open stockbar.app
+```
 
 To report a bug or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

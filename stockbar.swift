@@ -27,7 +27,14 @@ struct Quote {
     let day, change: Double   // percent: against the close before / against base
     let points: [Point]
     let markers: [Marker]     // dividends and splits in the range
+    var zone = TimeZone.current  // the time zone of the exchange
+    var currency = ""            // USD, JPY ...; a row shows it when the list has more than one
 }
+
+// Day and month limits are those of the exchange, not of the Mac: a Sydney clock is a day ahead of New York.
+func cal(_ z: TimeZone) -> Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = z; return c }
+// Your event is a date with no time: the same date at the exchange.
+func eventDay(_ t: Date, _ zone: TimeZone) -> Date { cal(zone).date(from: cal(.current).dateComponents([.year, .month, .day], from: t))! }
 
 let ranges: [(label: String, code: String, interval: String, words: String)] = [
     ("1D", "1d", "5m", "today"), ("5D", "5d", "15m", "past 5 days"), ("1M", "1mo", "1d", "past month"),
@@ -40,8 +47,9 @@ func change(_ q: Quote, since cut: Date) -> Double? {
     guard let ref = q.points.last(where: { $0.t < cut })?.p, ref > 0 else { return nil }
     return (q.price / ref - 1) * 100
 }
-func monthStart(_ now: Date = Date(), months: Int = 1) -> Date {
-    Calendar.current.startOfDay(for: Calendar.current.date(byAdding: .month, value: -months, to: now)!)
+func monthStart(_ now: Date = Date(), months: Int = 1, zone: TimeZone = .current) -> Date {
+    let c = cal(zone)
+    return c.startOfDay(for: c.date(byAdding: .month, value: -months, to: now)!)
 }
 
 // The columns a row can show (config key "columns"), shortest first.
@@ -54,8 +62,8 @@ func columnChange(_ label: String, _ q: Quote, now: Date = Date()) -> Double? {
         let c = q.points.map(\.p)
         guard c.count >= 6, c[c.count - 6] > 0 else { return nil }
         return (q.price / c[c.count - 6] - 1) * 100
-    case "YTD": return change(q, since: Calendar.current.date(from: Calendar.current.dateComponents([.year], from: now))!)
-    default: return change(q, since: monthStart(now, months: ["1M": 1, "3M": 3, "6M": 6, "1Y": 12][label] ?? 1))
+    case "YTD": return change(q, since: cal(q.zone).date(from: cal(q.zone).dateComponents([.year], from: now))!)
+    default: return change(q, since: monthStart(now, months: ["1M": 1, "3M": 3, "6M": 6, "1Y": 12][label] ?? 1, zone: q.zone))
     }
 }
 
@@ -94,7 +102,9 @@ func parse(_ data: Data) -> Quote? {
     let closes = raw.compactMap { $0 as? Double }
     let prev = closes.count >= 2 ? closes[closes.count - 2] : base
     return Quote(name: (meta["shortName"] as? String) ?? "", price: price, base: base,
-                 day: (price / prev - 1) * 100, change: (price / base - 1) * 100, points: pts, markers: marks)
+                 day: (price / prev - 1) * 100, change: (price / base - 1) * 100, points: pts, markers: marks,
+                 zone: TimeZone(identifier: meta["exchangeTimezoneName"] as? String ?? "") ?? .current,
+                 currency: meta["currency"] as? String ?? "")
 }
 
 func get(_ url: URL, done: @escaping (Data?) -> Void) {
@@ -184,8 +194,11 @@ extension Rule {
     init(_ kind: String, _ x: Double) { self = kind == "below" ? .below(x) : kind == "move" ? .move(x) : .above(x) }
 }
 
+struct Lot { var shares: Double; var cost: Double }  // one purchase: shares, and the cost of one share
+
 struct Ticker {
     let symbol: String
+    var holdings: [Lot] = []
     var lines: [Line] = []
     var events: [Marker] = []
     var alerts: [Rule] = []
@@ -196,7 +209,33 @@ struct Config {
     var refresh = 300.0
     var range = "1mo"
     var columns = ["1D", "1M", "6M"]
+    var menuBar = "ticker"  // or "holdings": the gain today of your holdings
     var error: String?
+}
+
+// Your holdings of one ticker, or their sum for one currency. today = the gain since the close before.
+struct Position {
+    var shares = 0.0, cost = 0.0, value = 0.0, today = 0.0
+    var gain: Double { value - cost }
+}
+
+func holding(_ lots: [Lot], _ q: Quote) -> Position? {
+    let n = lots.reduce(0) { $0 + $1.shares }
+    guard n > 0 else { return nil }
+    let v = n * q.price
+    return Position(shares: n, cost: lots.reduce(0) { $0 + $1.shares * $1.cost }, value: v, today: v - v / (1 + q.day / 100))
+}
+
+// One sum for each currency, in the order of the list: the app has no exchange rates.
+func holdingTotals(_ tickers: [Ticker], _ quotes: [String: Quote]) -> [(currency: String, sum: Position)] {
+    var out: [(currency: String, sum: Position)] = []
+    for t in tickers {
+        guard let q = quotes[t.symbol], let p = holding(t.holdings, q) else { continue }
+        var k = out.firstIndex { $0.currency == q.currency } ?? -1
+        if k < 0 { out.append((q.currency, Position())); k = out.count - 1 }
+        out[k].sum.cost += p.cost; out[k].sum.value += p.value; out[k].sum.today += p.today
+    }
+    return out
 }
 
 func isTicker(_ v: String) -> Bool {
@@ -230,7 +269,8 @@ func parseConfig(_ text: String) -> Config {
                 continue
             }
             let i = cur
-            guard i >= 0, !sub.isEmpty else { return fail("an item with no \"lines:\", \"events:\" or \"alerts:\" before it") }
+            guard i >= 0, !sub.isEmpty else { return fail("an item with no \"holdings:\", \"lines:\", \"events:\" or \"alerts:\" before it") }
+            guard !v.isEmpty else { return fail("an item with no text") }  // parts[0] below needs one word
             let parts = v.split(separator: " ", maxSplits: 1).map(String.init)
             let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
             switch sub {
@@ -248,6 +288,11 @@ func parseConfig(_ text: String) -> Config {
                 var label = rest, color = eventColorNames[0]
                 if let (r, w) = endColor(rest, eventColorNames) { color = w; label = rest[..<r.lowerBound].trimmingCharacters(in: .whitespaces) }
                 c.tickers[i].events.append(Marker(t: d, label: label.isEmpty ? "Event" : label, kind: .event, color: color))
+            case "holdings":
+                let w = v.lowercased().replacingOccurrences(of: "$", with: "").replacingOccurrences(of: ",", with: "").split(separator: " ")
+                guard w.count == 3, w[1] == "at", let n = Double(w[0]), n > 0, let cost = Double(w[2]), cost >= 0
+                else { return fail("a holding is shares and the cost of one share, like \"- 40 at 210\"") }
+                c.tickers[i].holdings.append(Lot(shares: n, cost: cost))
             default:
                 let w = v.lowercased().split(separator: " ")
                 guard w.count == 2, let x = Double(w[1].replacingOccurrences(of: "%", with: "")), x > 0
@@ -266,7 +311,7 @@ func parseConfig(_ text: String) -> Config {
         let key = clean(line[..<colon]), value = clean(line[line.index(after: colon)...])
         if indent > 0 {  // "lines:", "events:" or "alerts:" under a ticker
             guard inTickers, itemIndent >= 0, indent > itemIndent, !c.tickers.isEmpty else { return fail("\"\(key)\" is indented, but is not under a ticker") }
-            guard ["lines", "events", "alerts"].contains(key), value.isEmpty else { return fail("under a ticker, use \"lines:\", \"events:\" or \"alerts:\" with a list") }
+            guard ["holdings", "lines", "events", "alerts"].contains(key), value.isEmpty else { return fail("under a ticker, use \"holdings:\", \"lines:\", \"events:\" or \"alerts:\" with a list") }
             sub = key
             continue
         }
@@ -283,6 +328,9 @@ func parseConfig(_ text: String) -> Config {
             guard (1...3).contains(cols.count), cols.allSatisfy(columnLabels.contains), Set(cols).count == cols.count
             else { return fail("columns is 1 to 3 of \(columnLabels.joined(separator: ", ")), like \"columns: 1D, 1M, 6M\"") }
             c.columns = cols
+        case "menu_bar":
+            guard ["ticker", "holdings"].contains(value) else { return fail("menu_bar is \"ticker\" or \"holdings\"") }
+            c.menuBar = value
         case "default_range":
             guard ranges.contains(where: { $0.code == value }) else { return fail("default_range \"\(value)\" is not known") }
             c.range = value
@@ -315,8 +363,9 @@ func configText(_ c: Config) -> String {
 
     """
     for t in c.tickers {
-        if t.lines.isEmpty && t.events.isEmpty && t.alerts.isEmpty { o += "  - \(t.symbol)\n"; continue }
+        if t.holdings.isEmpty && t.lines.isEmpty && t.events.isEmpty && t.alerts.isEmpty { o += "  - \(t.symbol)\n"; continue }
         o += "  - \(t.symbol):\n"
+        if !t.holdings.isEmpty { o += "      holdings:\n" + t.holdings.map { item("\(num($0.shares)) at \(num($0.cost))", "") }.joined() }
         if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), String($0.label.prefix(200)) + colorTail($0.label, $0.color, lineColorNames)) }.joined() }
         if !t.events.isEmpty { o += "      events:\n" + t.events.map { item(dayFormat.string(from: $0.t), String($0.label.prefix(200)) + colorTail($0.label, $0.color, eventColorNames)) }.joined() }
         if !t.alerts.isEmpty { o += "      alerts:\n" + t.alerts.map { item($0.text, "") }.joined() }
@@ -331,6 +380,9 @@ func configText(_ c: Config) -> String {
 
     # Range of the chart when you open a ticker: 1d, 5d, 1mo, 6mo, ytd, 1y or 5y.
     default_range: \(c.range)
+
+    # The menu bar shows: ticker (the first ticker and its change today) or holdings (the gain today of your holdings).
+    menu_bar: \(c.menuBar)
 
     """
 }
@@ -351,7 +403,7 @@ tickers:
         - above 200     # the price crosses 200 upward
         - below 100
         - move 5%       # the change today is 5% or more, up or down
-  - VOO
+  - VOO                 # for the value and the gain of what you own, add under a ticker:  holdings:  then  - 40 at 210
   - QQQ
 
 # Seconds between two refreshes (30 minimum).
@@ -362,6 +414,9 @@ columns: 1D, 1M, 6M
 
 # Range of the chart when you open a ticker: 1d, 5d, 1mo, 6mo, ytd, 1y or 5y.
 default_range: 1mo
+
+# The menu bar shows: ticker (the first ticker and its change today) or holdings (the gain today of your holdings).
+menu_bar: ticker
 
 """
 
@@ -414,13 +469,19 @@ func keptStates(_ states: [String: String], _ tickers: [Ticker]) -> [String: Str
 
 func alertTitle(_ symbol: String, _ r: Rule, _ q: Quote) -> String {
     switch r {
-    case .above(let x): return String(format: "%@ is above %g", symbol, x)
-    case .below(let x): return String(format: "%@ is below %g", symbol, x)
+    case .above(let x): return "\(symbol) is above \(num(x))"  // not %g: it writes 1e+06
+    case .below(let x): return "\(symbol) is below \(num(x))"
     case .move: return String(format: "%@ moved %+.1f%% today", symbol, q.day)
     }
 }
 
 // MARK: state
+
+let releasesPage = URL(string: "https://github.com/strias/stockbar/releases/latest")!
+func newer(_ tag: String, than v: String) -> Bool { String(tag.drop { $0 == "v" }).compare(v, options: .numeric) == .orderedDescending }
+
+// A failed request keeps the last good numbers. After two missed refreshes the row and the menu bar title go dim.
+func isStale(_ last: Date?, _ now: Date, _ refresh: Double) -> Bool { last.map { now.timeIntervalSince($0) > 2 * refresh + 30 } ?? false }
 
 final class Store: ObservableObject {
     @Published var config = Config()
@@ -432,11 +493,41 @@ final class Store: ObservableObject {
     @Published var range = ""
     @Published var hidden = Set(UserDefaults.standard.stringArray(forKey: "hidden") ?? [])
     @Published var updated: Date?
+    @Published var times: [String: Date] = [:]    // the last good answer of each ticker
+    @Published var update: String?                // a newer version on GitHub, "1.4.0"
+    // The eye button: no money amounts on the screen, percentages only.
+    @Published var hideAmounts = UserDefaults.standard.bool(forKey: "hideAmounts") {
+        didSet { UserDefaults.standard.set(hideAmounts, forKey: "hideAmounts"); if let t = title { onTitle(t) } }
+    }
     var onTitle: (String) -> Void = { _ in }
     var onAlert: (String, String) -> Void = { _, _ in }
 
     var symbols: [String] { config.tickers.map(\.symbol) }
     func ticker(_ s: String) -> Ticker? { config.tickers.first { $0.symbol == s } }
+    func stale(_ s: String) -> Bool { isStale(times[s], Date(), config.refresh) }
+    var totals: [(currency: String, sum: Position)] { holdingTotals(config.tickers, quotes) }
+    // The menu bar title: the first ticker, or the gain today of your holdings (of the first currency).
+    var title: String? {
+        if config.menuBar == "holdings", let t = totals.first?.sum {
+            return hideAmounts ? pct(t.today / max(t.value - t.today, 0.01) * 100) : signed(t.today, cents: false)
+        }
+        guard let s = symbols.first, let q = quotes[s] else { return nil }
+        return String(format: "%@ %+.1f%%", s, q.day)
+    }
+    var mixed: Bool { Set(symbols.compactMap { quotes[$0]?.currency }).count > 1 }  // prices in more than one currency
+
+    // One request a day to the GitHub releases of this project: the only way a copy learns that a newer version exists.
+    func checkUpdate() {
+        guard let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else { return }  // a bare binary has no version
+        let d = UserDefaults.standard
+        if let t = d.string(forKey: "updateTag"), newer(t, than: v) { update = String(t.drop { $0 == "v" }) } else { update = nil }
+        guard Date().timeIntervalSince1970 - d.double(forKey: "updateCheck") > 86_400 else { return }
+        d.set(Date().timeIntervalSince1970, forKey: "updateCheck")
+        get(URL(string: "https://api.github.com/repos/strias/stockbar/releases/latest")!) { data in
+            guard let tag = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["tag_name"] as? String else { return }
+            DispatchQueue.main.async { d.set(tag, forKey: "updateTag"); if newer(tag, than: v) { self.update = String(tag.drop { $0 == "v" }) } }
+        }
+    }
 
     func refresh() {
         let c = loadConfig()
@@ -447,6 +538,7 @@ final class Store: ObservableObject {
             UserDefaults.standard.set(keptStates(states, config.tickers), forKey: "alerts")
         }
         if range.isEmpty { range = config.range }
+        checkUpdate()
         loadQuotes()
         loadChart()
     }
@@ -459,7 +551,8 @@ final class Store: ObservableObject {
                     guard let q else { return }  // keeps the last good numbers
                     self.quotes[t] = q
                     self.updated = Date()
-                    if t == self.symbols.first { self.onTitle(String(format: "%@ %+.1f%%", t, q.day)) }
+                    self.times[t] = Date()
+                    if let s = self.title { self.onTitle(s) }
                     self.checkAlerts(t, q)
                 }
             }
@@ -551,6 +644,7 @@ func openConfigFile() {
 
 // MARK: views
 
+let panelColor = Color(red: 0.07, green: 0.07, blue: 0.09)
 let upColor = Color(red: 0.0, green: 0.80, blue: 0.47), downColor = Color(red: 1.0, green: 0.30, blue: 0.30)
 // The colors of your lines and events.
 func colorOf(_ name: String) -> Color {
@@ -567,7 +661,33 @@ func colorOf(_ name: String) -> Color {
 func tone(_ v: Double) -> Color { v >= 0 ? upColor : downColor }
 func pct(_ v: Double) -> String { String(format: "%+.2f%%", v) }
 func stamp(_ d: Date, _ f: String) -> String { let x = DateFormatter(); x.dateFormat = f; return x.string(from: d) }
-func money(_ v: Double) -> String { String(format: v >= 1000 ? "%.0f" : "%.2f", v) }
+// A price with the thousands separator of your region: 3,314.00. No cents from 1,000 up, unless asked.
+func signed(_ v: Double, cents: Bool = true) -> String { v.formatted(.number.precision(.fractionLength(cents ? 2 : 0)).sign(strategy: .always())) }
+// "today +361.59 (+2.75%)". With the amounts hidden, the percentage only.
+func gainText(_ label: String, _ v: Double, of base: Double, hide: Bool) -> Text {
+    let p = base > 0 ? pct(v / base * 100) : ""
+    let t = hide ? p : signed(v) + (p.isEmpty ? "" : " (\(p))")
+    return Text("\(Text(label + " ").foregroundColor(.secondary))\(Text(t).foregroundColor(tone(v)))")
+}
+
+// One line for a position or a total: what it is, then the gain today and the total gain.
+struct HoldingLine: View {
+    let title: Text
+    let p: Position
+    let hide: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            title
+            Spacer(minLength: 4)
+            gainText("today", p.today, of: p.value - p.today, hide: hide)
+            gainText("total", p.gain, of: p.cost, hide: hide)
+        }
+        .font(.system(size: 11, weight: .medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+    }
+}
+
+func money(_ v: Double, cents: Bool? = nil) -> String { v.formatted(.number.precision(.fractionLength(cents ?? (v < 1000) ? 2 : 0))) }
 
 extension Marker.Kind {
     var color: Color {
@@ -587,18 +707,18 @@ extension Marker {
 }
 
 // The point a day marker goes on: the first point of that day or after it. nil = outside the chart.
-func markerIndex(_ t: Date, _ pts: [Point]) -> Int? {
+func markerIndex(_ t: Date, _ pts: [Point], _ zone: TimeZone = .current) -> Int? {
     guard let first = pts.first, let last = pts.last else { return nil }
-    let day = Calendar.current.startOfDay(for: t)
-    guard day >= Calendar.current.startOfDay(for: first.t), day <= last.t else { return nil }
+    let day = cal(zone).startOfDay(for: t)
+    guard day >= cal(zone).startOfDay(for: first.t), day <= last.t else { return nil }
     return pts.firstIndex { $0.t >= day }
 }
 
 // Your events after the last price, nearest first, at most 2: the chart has no place for them yet.
-func upcoming(_ marks: [Marker], after pts: [Point]) -> [Marker] {
+func upcoming(_ marks: [Marker], after pts: [Point], _ zone: TimeZone = .current) -> [Marker] {
     guard let last = pts.last else { return [] }
-    let end = Calendar.current.startOfDay(for: last.t)
-    return Array(marks.filter { $0.kind == .event && Calendar.current.startOfDay(for: $0.t) > end }.sorted { $0.t < $1.t }.prefix(2))
+    let end = cal(zone).startOfDay(for: last.t)
+    return Array(marks.filter { $0.kind == .event && eventDay($0.t, zone) > end }.sorted { $0.t < $1.t }.prefix(2))
 }
 
 struct ChartView: View {
@@ -606,17 +726,20 @@ struct ChartView: View {
     let range: String
     let lines: [Line]
     let marks: [Marker]
+    var change: Double? = nil  // the number of the column of this range, so the header and the column agree
+    var position: HoldingLine? = nil
     @State private var hover: Int?
 
     var body: some View {
-        let pts = q.points, intraday = range == "1d" || range == "5d", color = tone(q.change)
+        let ch = change ?? q.change
+        let pts = q.points, intraday = range == "1d" || range == "5d", color = tone(ch)
         let all = pts.map(\.p) + (range == "1d" ? [q.base] : [])
         let pad = max(((all.max() ?? 1) - (all.min() ?? 0)) * 0.08, 0.01)
         let lo = (all.min() ?? 0) - pad, hi = (all.max() ?? 1) + pad
         // A line far from the prices would flatten the chart: show it as text above the chart.
         let inside = lines.filter { $0.price >= lo && $0.price <= hi }, outside = lines.filter { $0.price < lo || $0.price > hi }
-        let placed = marks.compactMap { m in markerIndex(m.t, pts).map { (i: $0, m: m) } }
-        let soon = upcoming(marks, after: pts)
+        let placed = marks.compactMap { m in markerIndex(m.kind == .event ? eventDay(m.t, q.zone) : m.t, pts, q.zone).map { (i: $0, m: m) } }
+        let soon = upcoming(marks, after: pts, q.zone)
         let axisFormat = range == "1d" ? "HH:mm" : range == "5d" ? "EEE" : range == "5y" ? "yyyy" : "MMM d"
         let shown = hover.flatMap { $0 < pts.count ? pts[$0] : nil }
         let near = hover.flatMap { h in
@@ -625,13 +748,16 @@ struct ChartView: View {
         let words = ranges.first { $0.code == range }?.words ?? ""
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text(String(format: "%.2f", shown?.p ?? q.price)).font(.system(size: 22, weight: .semibold)).monospacedDigit()
+                Text(money(shown?.p ?? q.price, cents: true)).font(.system(size: 22, weight: .semibold)).monospacedDigit()
                 if let s = shown {
                     Text(stamp(s.t, intraday ? "EEE d MMM, HH:mm" : "d MMM yyyy")).font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text(String(format: "%+.2f (%@)", q.price - q.base, pct(q.change))).font(.callout.weight(.medium)).foregroundStyle(color).monospacedDigit()
+                    Text(String(format: "%+.2f (%@)", q.price - q.price / (1 + ch / 100), pct(ch))).font(.callout.weight(.medium)).foregroundStyle(color).monospacedDigit()
                     Text(words).font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            if let position {
+                position.padding(.horizontal, 8).padding(.vertical, 4).overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.18)))
             }
             Group {
                 if let n = near {
@@ -662,13 +788,14 @@ struct ChartView: View {
                         .foregroundStyle(colorOf(inside[k].color).opacity(0.85)).lineStyle(StrokeStyle(lineWidth: 1, dash: [6, 3]))
                         .annotation(position: .top, alignment: .leading, spacing: 1) {
                             Text("\(money(inside[k].price)) \(inside[k].label)").font(.system(size: 9, weight: .semibold)).foregroundStyle(colorOf(inside[k].color))
+                                .padding(.horizontal, 2).background(panelColor.opacity(0.8), in: RoundedRectangle(cornerRadius: 3))  // the price line can go through the label
                         }
                 }
                 ForEach(placed.indices, id: \.self) { k in
                     RuleMark(x: .value("i", placed[k].i))
                         .foregroundStyle(placed[k].m.shade.opacity(near?.i == placed[k].i ? 0.95 : 0.5))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                        .annotation(position: .bottom, spacing: 1) {
+                        .annotation(position: .overlay, alignment: .bottom, spacing: 1) {  // in the chart: under it, the letter touches the dates
                             Text(placed[k].m.kind.letter).font(.system(size: 8, weight: .heavy)).foregroundStyle(placed[k].m.shade)
                         }
                 }
@@ -738,10 +865,10 @@ struct Sparkline: View {
 
 // The daily prices of the last month, with the close before them as the base.
 func lastMonth(_ q: Quote) -> Quote {
-    let cut = monthStart()
+    let cut = monthStart(zone: q.zone)
     let pts = q.points.filter { $0.t >= cut }
     let base = q.points.last(where: { $0.t < cut })?.p ?? pts.first?.p ?? q.price
-    return Quote(name: q.name, price: q.price, base: base, day: q.day, change: q.change, points: pts, markers: [])
+    return Quote(name: q.name, price: q.price, base: base, day: q.day, change: q.change, points: pts, markers: [], zone: q.zone)
 }
 
 // The widths of the columns, shared by the header and the rows so they line up.
@@ -761,6 +888,7 @@ struct RowView: View {
 
     var body: some View {
         let q = store.quotes[symbol], open = store.expanded == symbol, tk = store.ticker(symbol)
+        let pos = q.flatMap { holding(tk?.holdings ?? [], $0) }, hide = store.hideAmounts
         VStack(spacing: 10) {
             Button {
                 store.expanded = open ? nil : symbol
@@ -771,6 +899,8 @@ struct RowView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 5) {
                             Text(symbol).font(.system(size: 14, weight: .bold))
+                            if store.mixed, let c = q?.currency { Text(c).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary) }
+                            if let pos, !hide { Text("\(num(pos.shares)) shares").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1) }  // not after the name: a long name cuts it
                             if !(tk?.alerts.isEmpty ?? true) { Image(systemName: "bell.fill").font(.system(size: 8)).foregroundStyle(.secondary) }
                         }
                         Text(q?.name ?? "…").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -780,8 +910,8 @@ struct RowView: View {
                     Sparkline(q: (store.sparks[symbol]?.points.count ?? 0) >= 2 ? store.sparks[symbol] : q.map(lastMonth))
                     HStack(spacing: columnGap) {
                         if let q {
-                            // No cents from 100,000 up (BRK-A), so the price fits its column; a shrink setting also shrank 120.46.
-                            Text(String(format: q.price >= 100_000 ? "%.0f" : "%.2f", q.price)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                            // No cents from 10,000 up (BTC-USD, BRK-A), so the price fits its column; a shrink setting also shrank 120.46.
+                            Text(money(q.price, cents: q.price < 10_000)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
                                 .lineLimit(1)
                                 .frame(width: priceWidth, alignment: .trailing)
                             ForEach(store.config.columns, id: \.self) { pctCell(columnChange($0, q)) }
@@ -791,6 +921,7 @@ struct RowView: View {
                     }
                 }
                 .contentShape(Rectangle())
+                .opacity(store.stale(symbol) ? 0.45 : 1)
             }
             .buttonStyle(.plain)
             if open {
@@ -798,7 +929,13 @@ struct RowView: View {
                 if let c = store.charts[key], c.points.count >= 2 {
                     let marks = (store.hidden.contains("dividends") ? [] : c.markers)
                         + (store.hidden.contains("mine") ? [] : tk?.events ?? [])
-                    ChartView(q: c, range: store.range, lines: store.hidden.contains("mine") ? [] : tk?.lines ?? [], marks: marks)
+                    // Yahoo's own base is the first bar of the range for some exchanges (Tokyo). 1D keeps it: the dashed line is that base.
+                    let label = ranges.first { $0.code == store.range }?.label ?? ""
+                    // Your average cost is a line on the chart. It is an amount, so the eye button hides it.
+                    let cost = pos.flatMap { $0.cost > 0 && !hide ? [Line(price: $0.cost / $0.shares, label: "your cost")] : nil } ?? []
+                    ChartView(q: c, range: store.range, lines: store.hidden.contains("mine") ? [] : (tk?.lines ?? []) + cost, marks: marks,
+                              change: label != "1D" && columnLabels.contains(label) ? q.flatMap { columnChange(label, $0) } : nil,
+                              position: pos.map { HoldingLine(title: Text(hide ? "Your position" : "\(num($0.shares)) shares · value \(money($0.value, cents: true))").foregroundColor(.secondary), p: $0, hide: hide) })
                 } else {
                     Group {
                         // A mutual fund has one price a day, and a line needs two points.
@@ -823,8 +960,8 @@ struct RowView: View {
                     }
                 }
                 let c = store.charts["\(symbol)|\(store.range)"]
-                let dividends = c.map { c in c.markers.contains { markerIndex($0.t, c.points) != nil } } ?? false
-                let mine = !(tk?.lines.isEmpty ?? true) || !(tk?.events.isEmpty ?? true)
+                let dividends = c.map { c in c.markers.contains { markerIndex($0.t, c.points, c.zone) != nil } } ?? false
+                let mine = !(tk?.lines.isEmpty ?? true) || !(tk?.events.isEmpty ?? true) || pos != nil
                 if dividends || mine { LayerChips(store: store, dividends: dividends, mine: mine) }
             }
         }
@@ -863,11 +1000,16 @@ struct LayerChips: View {
 
 struct PanelView: View {
     @ObservedObject var store: Store
+    @State private var rowsHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text("stock\(Text("bar").foregroundColor(upColor))").font(.headline)  // as on the web page
+                if let v = store.update {
+                    Button("Get version \(v)") { NSWorkspace.shared.open(releasesPage) }.buttonStyle(.plain)
+                        .font(.caption2.weight(.semibold)).foregroundStyle(upColor).padding(.leading, 6)
+                }
                 Spacer()
                 if let u = store.updated { Text("updated " + stamp(u, "HH:mm")).font(.caption2).foregroundStyle(.secondary) }
                 SettingsMenu(store: store)
@@ -880,9 +1022,33 @@ struct PanelView: View {
             }
             .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
             .padding(.horizontal, 14).padding(.bottom, 6)
-            ForEach(store.symbols, id: \.self) { t in
-                Divider().opacity(0.4)
-                RowView(store: store, symbol: t)
+            let rows = VStack(spacing: 0) {
+                ForEach(store.symbols, id: \.self) { t in
+                    Divider().opacity(0.4)
+                    RowView(store: store, symbol: t)
+                }
+            }
+            // Many tickers are higher than the screen: the rows scroll and the header stays.
+            // --snapshot draws one pass with no measured height, so its picture has all the rows.
+            if drawingSnapshot { rows } else {
+                ScrollView { rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 } }
+                    .frame(height: min(rowsHeight, (NSScreen.main?.visibleFrame.height ?? 800) - 110 - CGFloat(store.totals.count) * 26))
+            }
+            // The value and the gain of your holdings, one line for each currency. It stays under the rows when they scroll.
+            let totals = store.totals, hide = store.hideAmounts
+            if !totals.isEmpty {
+                Divider().opacity(0.6)
+                VStack(spacing: 6) {
+                    ForEach(totals.indices, id: \.self) { k in
+                        HStack(spacing: 8) {
+                            HoldingLine(title: Text("\(Text("Your holdings ").foregroundColor(.secondary))\(Text(hide ? "" : money(totals[k].sum.value, cents: true) + " ").font(.system(size: 13, weight: .semibold)))\(Text(totals[k].currency).foregroundColor(.secondary))"),
+                                        p: totals[k].sum, hide: hide)
+                            Button { store.hideAmounts.toggle() } label: { Image(systemName: hide ? "eye.slash" : "eye").foregroundStyle(.secondary) }
+                                .buttonStyle(.plain).help(hide ? "Show the amounts" : "Hide the amounts").opacity(k == 0 ? 1 : 0).disabled(k > 0)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9).background(Color.white.opacity(0.03))
             }
             if let e = store.config.error {
                 Divider().opacity(0.4)
@@ -890,7 +1056,7 @@ struct PanelView: View {
             }
         }
         .frame(width: 290 + sparkWidth + 10 + CGFloat(store.config.columns.count) * (pctWidth + columnGap))  // wider for each column
-        .background(Color(red: 0.07, green: 0.07, blue: 0.09))
+        .background(panelColor)
         .environment(\.colorScheme, .dark)  // the panel is always dark, also in --snapshot
     }
 }
@@ -939,6 +1105,7 @@ struct SettingsMenu: View {
 
     var menu: some View {
         Menu {
+            if let v = store.update { Button("Get version \(v)…") { NSWorkspace.shared.open(releasesPage) }; Divider() }
             Button("Refresh") { store.refresh() }
             Button("Settings…") { showSettings(store) }.keyboardShortcut(",")
             Button("Edit config file…") { openConfigFile() }
@@ -999,11 +1166,19 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
         tick()
+        // For a visual check: "--panel" opens the panel, "--panel AAPL" also opens the chart of a ticker.
+        if let i = args.firstIndex(of: "--panel") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                if i + 1 < args.count { self.store.expanded = args[i + 1]; self.store.loadChart() }
+                self.toggle()
+            }
+        }
     }
 
     // An alert shows a bell in the menu bar until the panel opens.
     func showTitle() {
         item.button?.title = title
+        item.button?.appearsDisabled = store.symbols.first.map(store.stale) ?? false
         item.button?.image = alerting ? NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "Alert") : nil
         item.button?.contentTintColor = alerting ? .systemOrange : nil
     }
@@ -1032,6 +1207,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     // One-shot timer: a change of refresh_seconds in the file applies at the next refresh.
     func tick() {
         store.refresh()
+        showTitle()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: max(30, store.config.refresh), repeats: false) { [weak self] _ in self?.tick() }
     }
@@ -1199,7 +1375,7 @@ struct TickersTab: View {
             if let sym = selected, m.config.tickers.contains(where: { $0.symbol == sym }) {
                 TickerDetail(t: Binding(get: { m.config.tickers.first { $0.symbol == sym } ?? Ticker(symbol: sym) },
                                         set: { v in if let k = m.config.tickers.firstIndex(where: { $0.symbol == sym }) { m.config.tickers[k] = v } }),
-                             name: store.quotes[sym]?.name ?? "")
+                             name: store.quotes[sym]?.name ?? "", price: store.quotes[sym]?.price)
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "chart.xyaxis.line").font(.system(size: 30)).foregroundStyle(.tertiary)
@@ -1231,9 +1407,13 @@ struct TickersTab: View {
     }
 }
 
+// The alert of a price line: an "above" or "below" rule at the same price.
+func lineAlert(_ alerts: [Rule], _ price: Double) -> Int? { alerts.firstIndex { $0.kind != "move" && $0.value == price } }
+
 struct TickerDetail: View {
     @Binding var t: Ticker
     let name: String
+    let price: Double?  // the last price: a new alert of a line is "above" when the line is over it
 
     // Bindings that check the index: a row removed while SwiftUI still draws it must not crash.
     func at<T>(_ list: WritableKeyPath<Ticker, [T]>, _ i: Int, _ empty: T) -> Binding<T> {
@@ -1266,18 +1446,42 @@ struct TickerDetail: View {
             .padding(.horizontal, 20).padding(.top, 16)
             Form {
                 Section {
+                    ForEach(Array(t.holdings.indices), id: \.self) { i in
+                        let h = at(\.holdings, i, Lot(shares: 1, cost: 1))
+                        HStack {
+                            TextField("Shares", value: h.shares, format: .number).frame(width: 90)
+                            Text("shares at").foregroundStyle(.secondary)
+                            TextField("Cost", value: h.cost, format: .number).frame(width: 90)
+                            Text("each").foregroundStyle(.secondary)
+                            Spacer()
+                            minus { t.holdings.remove(at: i) }
+                        }
+                        .labelsHidden()
+                    }
+                    Button { t.holdings.append(Lot(shares: 1, cost: price ?? 100)) } label: { Label("Add a purchase", systemImage: "plus") }.buttonStyle(.borderless)
+                } header: { sectionTitle("Your holdings", "The shares you own and the cost of one share. The panel shows their value and your gain. They stay in your config file.") }
+                Section {
                     ForEach(Array(t.lines.indices), id: \.self) { i in
                         HStack {
                             let ln = at(\.lines, i, Line(price: 1, label: ""))
                             colorMenu(ln.color, lineColorNames)
-                            TextField("Price", value: ln.price, format: .number).frame(width: 90)
+                            let v = ln.wrappedValue.price, bell = lineAlert(t.alerts, v)
+                            // A new price moves the alert of the line with it.
+                            TextField("Price", value: Binding(get: { ln.wrappedValue.price }, set: { new in
+                                if let k = lineAlert(t.alerts, ln.wrappedValue.price) { t.alerts[k] = Rule(t.alerts[k].kind, new) }
+                                ln.wrappedValue.price = new
+                            }), format: .number).frame(width: 90)
                             TextField("Label", text: limited(at(\.lines, i, Line(price: 1, label: "")).label), prompt: Text("Label, like buy below (30 characters)"))
+                            Button {
+                                if let k = bell { t.alerts.remove(at: k) } else { t.alerts.append(v > (price ?? 0) ? .above(v) : .below(v)) }
+                            } label: { Image(systemName: bell != nil ? "bell.fill" : "bell").foregroundStyle(bell != nil ? .orange : .secondary) }
+                                .buttonStyle(.borderless).help(bell != nil ? "Remove the alert at this price" : "Notify when the price crosses this line")
                             minus { t.lines.remove(at: i) }
                         }
                         .labelsHidden()
                     }
                     Button { t.lines.append(Line(price: 100, label: "")) } label: { Label("Add a price line", systemImage: "plus") }.buttonStyle(.borderless)
-                } header: { sectionTitle("Price lines", "A dashed line on the chart at this price.") }
+                } header: { sectionTitle("Price lines", "A dashed line on the chart at this price. The bell adds an alert at the same price.") }
                 Section {
                     ForEach(Array(t.events.indices), id: \.self) { i in
                         let e = at(\.events, i, Marker(t: Date(), label: "", kind: .event))
@@ -1307,7 +1511,7 @@ struct TickerDetail: View {
                         .labelsHidden()
                     }
                     Button { t.alerts.append(.move(5)) } label: { Label("Add an alert", systemImage: "plus") }.buttonStyle(.borderless)
-                } header: { sectionTitle("Alerts", "A macOS notification. Above and below notify when the price crosses the value; a day move notifies once a day.") }
+                } header: { sectionTitle("Alerts", "A macOS notification. Above and below notify when the price crosses the value; a day move notifies once a day. stockbar checks at each refresh, while the Mac is awake.") }
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
@@ -1340,6 +1544,11 @@ struct GeneralTab: View {
                     .disabled(i > m.config.columns.count)
                 }
             } header: { Text("Panel columns") } footer: { Text("The change of each ticker over these periods, in each row of the panel.").font(.caption).foregroundStyle(.secondary) }
+            Section {
+                Picker("Menu bar shows", selection: $m.config.menuBar) {
+                    Text("The first ticker").tag("ticker"); Text("The gain today of your holdings").tag("holdings")
+                }
+            } header: { Text("Menu bar") }
             Section {
                 Picker("Default chart range", selection: $m.config.range) {
                     ForEach(ranges, id: \.code) { Text($0.label).tag($0.code) }
@@ -1548,7 +1757,37 @@ if args.contains("--check") {
     let pts = (0..<5).map { Point(t: day0.addingTimeInterval(Double($0) * 86_400 + 34_200), p: 1) }  // 09:30 each day
     precondition(markerIndex(dayFormat.date(from: "2026-03-04")!, pts) == 2, "same day")
     precondition(markerIndex(dayFormat.date(from: "2026-03-01")!, pts) == nil && markerIndex(dayFormat.date(from: "2026-03-07")!, pts) == nil, "outside")
+    precondition(parseConfig("tickers:\n  - A:\n      lines:\n        -\n").error?.contains("line 4") == true
+        && parseConfig("tickers:\n  - A:\n      events:\n        - \n").error != nil, "an item with no text is an error, not a crash")
+    let bq = Quote(name: "", price: 1, base: 1, day: 0, change: 0, points: [], markers: [])
+    precondition(alertTitle("BRK-A", .above(1_000_000), bq) == "BRK-A is above 1000000" && alertTitle("X", .below(863237.5), bq) == "X is below 863237.5", "alert titles keep the exact level")
+    // The limits of a day and a year are those of the exchange: the close of 31 Dec in New York is before the year, on any Mac clock.
+    let ny = TimeZone(identifier: "America/New_York")!, utc = { (s: String) in ISO8601DateFormatter().date(from: s)! }
+    let yq = Quote(name: "", price: 120, base: 1, day: 0, change: 0, points: [Point(t: utc("2025-12-30T14:30:00Z"), p: 50), Point(t: utc("2025-12-31T14:30:00Z"), p: 100), Point(t: utc("2026-01-02T14:30:00Z"), p: 110)], markers: [], zone: ny)
+    precondition(abs(columnChange("YTD", yq, now: utc("2026-12-19T23:00:00Z"))! - 20) < 1e-9, "YTD base is the last close of the year at the exchange")
+    precondition(monthStart(utc("2026-12-19T23:00:00Z"), zone: ny) == utc("2026-11-19T05:00:00Z"), "month start at the exchange")
+    // An event of 2 Jan goes on the bar of 2 Jan in New York, also when that bar is 3 Jan on the Mac clock.
+    precondition(markerIndex(eventDay(dayFormat.date(from: "2026-01-02")!, ny), yq.points, ny) == 2 && eventDay(dayFormat.date(from: "2026-01-02")!, ny) == utc("2026-01-02T05:00:00Z"), "an event on the day of the exchange")
+    let t0 = Date(timeIntervalSince1970: 0)
+    precondition(!isStale(nil, t0, 300) && !isStale(t0, t0.addingTimeInterval(600), 300) && isStale(t0, t0.addingTimeInterval(631), 300), "stale after two missed refreshes")
+    precondition(newer("v1.10.0", than: "1.9.2") && newer("1.3.3", than: "1.3.2") && !newer("v1.3.2", than: "1.3.2") && !newer("v1.2.9", than: "1.3.0"), "a newer version")
+    precondition(lineAlert([.move(350), .below(350), .above(120)], 350) == 1 && lineAlert([.move(5)], 5) == nil, "the alert of a price line")
+    let cq = parse(Data(sample.replacingOccurrences(of: #""meta":{"#, with: #""meta":{"currency":"JPY","exchangeTimezoneName":"Asia/Tokyo","#).utf8))!
+    precondition(cq.currency == "JPY" && cq.zone.identifier == "Asia/Tokyo" && q.currency.isEmpty, "currency and time zone of the exchange")
+    // Holdings: "shares at cost"; the value, the gain today and the total gain; one sum for each currency.
+    let hc = parseConfig("tickers:\n- A:\n    holdings:\n      - 40 at $210\n      - 10 At 1,295.5\n- B:\n    holdings:\n      - 2 at 0\n- C\nmenu_bar: holdings\n")
+    precondition(hc.error == nil && hc.tickers[0].holdings.map(\.shares) == [40, 10] && hc.tickers[0].holdings.map(\.cost) == [210, 1295.5] && hc.tickers[2].holdings.isEmpty && hc.menuBar == "holdings", hc.error ?? "holdings read")
+    precondition(configText(parseConfig(configText(hc))) == configText(hc) && configText(hc).contains("        - 10 at 1295.5\n") && configText(hc).contains("menu_bar: holdings\n"), "holdings written")
+    precondition(parseConfig("tickers:\n- A:\n    holdings:\n      - 40 210\n").error?.contains("line 4") == true && parseConfig("tickers:\n- A:\n    holdings:\n      - 0 at 5\n").error != nil
+        && parseConfig("menu_bar: total\n").error != nil && parseConfig("").menuBar == "ticker", "bad holdings")
+    let hq = { (price: Double, day: Double, cur: String) in Quote(name: "", price: price, base: 1, day: day, change: 0, points: [], markers: [], currency: cur) }
+    let hp = holding([Lot(shares: 40, cost: 210), Lot(shares: 10, cost: 300)], hq(330, 10, "USD"))!
+    precondition(hp.shares == 50 && hp.cost == 11_400 && hp.value == 16_500 && abs(hp.today - 1_500) < 1e-9 && hp.gain == 5_100 && holding([], hq(1, 0, "")) == nil, "position")
+    let ht = holdingTotals(hc.tickers, ["A": hq(330, 10, "USD"), "B": hq(100, 0, "JPY"), "C": hq(5, 0, "USD")])
+    precondition(ht.map(\.currency) == ["USD", "JPY"] && ht[0].sum.value == 16_500 && ht[0].sum.cost == 40 * 210 + 10 * 1295.5 && ht[1].sum.value == 200 && ht[1].sum.gain == 200, "totals for each currency")
+    precondition(holdingTotals(hc.tickers, [:]).isEmpty, "no quote yet: no total")
     print("self-check ok")
+    if !args.contains("live") { exit(0) }  // "--check live" also asks Yahoo: it needs the network and reads your config
 
     let cfg = loadConfig()
     if let e = cfg.error { print(e); exit(1) }
@@ -1559,8 +1798,10 @@ if args.contains("--check") {
             print(String(format: "%@ %.2f  %@  %@", t.symbol, q.price, cells, q.name))
         } else { print("\(t.symbol) NO DATA"); failed = true }
     }
-    if let t = cfg.tickers.first?.symbol {
+    do {
         // Every column, calculated from the longest request, must match Yahoo's own number for that range.
+        // A fixed US stock: for some exchanges (Tokyo) the base of Yahoo is the first bar of the range, and a fund has one price a day.
+        let t = "AAPL"
         let codes = ["1D": "1d", "5D": "5d", "1M": "1mo", "3M": "3mo", "6M": "6mo", "YTD": "ytd", "1Y": "1y"]
         if let all = wait({ fetch(t, quoteRange(["1Y"]), "1d", done: $0) }) {
             for col in columnLabels {

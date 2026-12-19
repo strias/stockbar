@@ -4,7 +4,7 @@ dist/
 .DS_Store
 # a --snapshot picture can show your tickers
 *.png
-!docs/screenshot.png
+!docs/*.png
 
 # /brag video work
 brag-output*/
