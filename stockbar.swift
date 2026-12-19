@@ -582,6 +582,13 @@ func markerIndex(_ t: Date, _ pts: [Point]) -> Int? {
     return pts.firstIndex { $0.t >= day }
 }
 
+// Your events after the last price, nearest first, at most 2: the chart has no place for them yet.
+func upcoming(_ marks: [Marker], after pts: [Point]) -> [Marker] {
+    guard let last = pts.last else { return [] }
+    let end = Calendar.current.startOfDay(for: last.t)
+    return Array(marks.filter { $0.kind == .event && Calendar.current.startOfDay(for: $0.t) > end }.sorted { $0.t < $1.t }.prefix(2))
+}
+
 struct ChartView: View {
     let q: Quote
     let range: String
@@ -597,6 +604,7 @@ struct ChartView: View {
         // A line far from the prices would flatten the chart: show it as text above the chart.
         let inside = lines.filter { $0.price >= lo && $0.price <= hi }, outside = lines.filter { $0.price < lo || $0.price > hi }
         let placed = marks.compactMap { m in markerIndex(m.t, pts).map { (i: $0, m: m) } }
+        let soon = upcoming(marks, after: pts)
         let axisFormat = range == "1d" ? "HH:mm" : range == "5d" ? "EEE" : range == "5y" ? "yyyy" : "MMM d"
         let shown = hover.flatMap { $0 < pts.count ? pts[$0] : nil }
         let near = hover.flatMap { h in
@@ -616,10 +624,11 @@ struct ChartView: View {
             Group {
                 if let n = near {
                     Text("\(n.m.kind.letter)  \(stamp(n.m.t, "d MMM yyyy")) · \(n.m.label)").foregroundStyle(n.m.kind.color)
-                } else if !outside.isEmpty {
-                    outside.enumerated().reduce(Text("")) { t, e in
-                        t + Text((e.offset > 0 ? "   " : "") + "\(e.element.price > hi ? "↑" : "↓") \(money(e.element.price)) \(e.element.label)").foregroundColor(lineTint(e.element.color))
-                    }
+                } else if !outside.isEmpty || !soon.isEmpty {
+                    // Lines far from the prices, then your events after the last price.
+                    let parts = outside.map { ("\($0.price > hi ? "↑" : "↓") \(money($0.price)) \($0.label)", lineTint($0.color)) }
+                        + soon.map { ("→ \(stamp($0.t, "MMM d")) · \($0.label)", Marker.Kind.event.color) }
+                    parts.enumerated().reduce(Text("")) { t, e in t + Text((e.offset > 0 ? "   " : "") + e.element.0).foregroundColor(e.element.1) }
                 } else {
                     Text(" ")
                 }
@@ -1435,6 +1444,12 @@ if args.contains("--check") {
     precondition(col.error == nil && col.tickers[0].lines.map(\.color) == ["red", "yellow", "blue", "yellow"]
         && col.tickers[0].lines.map(\.label) == ["sell above", "buy", "", "tip (pink)"], "line colors read")
     precondition(configText(parseConfig(configText(col))) == configText(col) && configText(col).contains("- 150 sell above (red)\n") && configText(col).contains("- 100 (blue)\n"), "line colors written")
+    // An event after the last price cannot sit on the chart: it shows as text, nearest first.
+    let evDay = dayFormat.date(from: "2026-12-19")!, ev = { (n: Int) in Calendar.current.date(byAdding: .day, value: n, to: evDay)! }
+    let soon = upcoming([Marker(t: ev(10), label: "late", kind: .event), Marker(t: ev(-3), label: "past", kind: .event),
+                         Marker(t: ev(4), label: "Vest", kind: .event), Marker(t: ev(5), label: "div", kind: .dividend),
+                         Marker(t: ev(20), label: "third", kind: .event)], after: [Point(t: ev(-1), p: 1), Point(t: evDay.addingTimeInterval(36000), p: 2)])
+    precondition(soon.map(\.label) == ["Vest", "late"], "upcoming events")
     // A yellow label that ends like a color stays a label.
     var lit = Config(); lit.tickers = [Ticker(symbol: "A", lines: [Line(price: 1, label: "sell (red)")])]
     let back = parseConfig(configText(lit)).tickers[0].lines[0]
