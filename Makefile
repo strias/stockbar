@@ -4,10 +4,11 @@ BIN = $(APP)/Contents/MacOS/stockbar
 build: $(APP)
 
 # Build to a new file, then mv: macOS can refuse a binary that was written over while it runs.
-$(APP): stockbar.swift Info.plist
+$(APP): stockbar.swift Info.plist art/AppIcon.icns
 	swiftc -O stockbar.swift -o stockbar.new
-	mkdir -p $(APP)/Contents/MacOS
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp Info.plist $(APP)/Contents/Info.plist
+	cp art/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	mv stockbar.new $(BIN)
 	codesign --force --sign - $(APP)
 
@@ -35,11 +36,10 @@ dist:
 	lipo -create dist/arm64 dist/x86_64 -output dist/stockbar.app/Contents/MacOS/stockbar
 	rm dist/arm64 dist/x86_64
 	cp Info.plist dist/stockbar.app/Contents/Info.plist
+	mkdir -p dist/stockbar.app/Contents/Resources && cp art/AppIcon.icns dist/stockbar.app/Contents/Resources/
 	codesign --force --sign - dist/stockbar.app
 	cd dist && ditto -c -k --keepParent stockbar.app stockbar-macos.zip
-	mkdir -p dist/dmg && cp -R dist/stockbar.app dist/dmg/ && ln -s /Applications dist/dmg/Applications
-	hdiutil create -quiet -volname stockbar -srcfolder dist/dmg -fs HFS+ -format UDZO dist/stockbar.dmg
-	rm -rf dist/dmg
+	art/dmg.sh
 	cd dist && shasum -a 256 stockbar.dmg stockbar-macos.zip > SHA256SUMS && cat SHA256SUMS
 
 .PHONY: build check run install uninstall dist

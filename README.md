@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.png" width="128" alt=""></p>
+
 # stockbar
 
 Stock prices and charts in the macOS menu bar. One Swift file, no dependencies, no account, no API key.

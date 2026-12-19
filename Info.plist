@@ -6,6 +6,8 @@
 	<string>stockbar</string>
 	<key>CFBundleExecutable</key>
 	<string>stockbar</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.strias.stockbar</string>
 	<key>CFBundleName</key>

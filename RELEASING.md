@@ -4,7 +4,8 @@ A release is all of these steps, not only the GitHub release. Do them in this or
 
 1. **Version.** Set `CFBundleShortVersionString` (for example 1.3.0) and increase `CFBundleVersion` by 1 in `Info.plist`.
 2. **Check.** Run `make check`. It must print `self-check ok`. Run `swiftc -O stockbar.swift -o /tmp/sb` and look for warnings.
-3. **Screenshots.** If the look changed, draw new ones from a neutral config (no personal tickers):
+3. **Art and screenshots.** If the icon or the dmg window changed, run `swift art/draw.swift <folder>` and rebuild `art/AppIcon.icns` and `art/dmg-background.tiff` (see `art/draw.swift`). Copy the icon to `docs/icon.png` and the site.
+   **Screenshots.** If the look changed, draw new ones from a neutral config (no personal tickers):
    - `docs/screenshot.png`: `STOCKBAR_CONFIG=<neutral.yaml> stockbar.app/Contents/MacOS/stockbar --snapshot docs/screenshot.png 1y`
    - `docs/settings.png`: start with `--settings AAPL`, then capture the window.
 4. **README.** Describe every new feature and every changed behavior. Update the example config if the file format changed.
