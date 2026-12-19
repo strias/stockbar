@@ -20,7 +20,7 @@ You need macOS 14 or later, on Apple silicon or Intel.
 
 1. Download **stockbar.dmg** from the [latest release](https://github.com/strias/stockbar/releases/latest).
 2. Open it and drag **stockbar** to **Applications**.
-3. Open stockbar from Applications. The app is not notarized by Apple, so macOS blocks it the first time: open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+3. Open stockbar from Applications. The app is signed and notarized by Apple, so macOS opens it after one "downloaded from the internet" question.
 4. Allow notifications when macOS asks, if you want alerts.
 5. In the gear menu at the top right of the panel, tick **Open at login**.
 

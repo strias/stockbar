@@ -77,6 +77,6 @@ for (scale, name) in [(CGFloat(1), "dmg.png"), (CGFloat(2), "dmg@2x.png")] {
                 .draw(in: CGRect(x: 0, y: y, width: 660, height: size + 8))
         }
         text("Drag stockbar to Applications", 72, 17, NSColor(white: 0.12, alpha: 1), .semibold)
-        text("Then open it from Applications. The first time, macOS asks: use Privacy & Security → Open Anyway.", 44, 11.5, NSColor(white: 0.40, alpha: 1), .regular)
+        text("Then open stockbar from Applications. It lives in the menu bar, not in the Dock.", 44, 11.5, NSColor(white: 0.40, alpha: 1), .regular)
     }
 }
