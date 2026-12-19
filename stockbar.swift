@@ -1023,6 +1023,12 @@ struct SettingsView: View {
     }
 }
 
+// Labels show on the chart, so they stay short.
+let labelLimit = 30
+func limited(_ b: Binding<String>) -> Binding<String> {
+    Binding(get: { b.wrappedValue }, set: { b.wrappedValue = String($0.prefix(labelLimit)) })
+}
+
 // A section title with one line of explanation under it.
 func sectionTitle(_ title: String, _ why: String) -> some View {
     VStack(alignment: .leading, spacing: 2) {
@@ -1059,7 +1065,10 @@ struct TickersTab: View {
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6)
                 .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
-                .padding(10)
+                .padding([.horizontal, .top], 10)
+                Text("Drag \(Image(systemName: "line.3.horizontal")) to reorder. The first is in the menu bar.")
+                    .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
                 if !found.isEmpty {
                     List(found, id: \.symbol) { f in
                         Button { add(f.symbol) } label: {
@@ -1093,25 +1102,31 @@ struct TickersTab: View {
                             }
                             .padding(.vertical, 3)
                             .tag(t.symbol)
+                            .contextMenu { Button("Remove \(t.symbol)", role: .destructive) { remove(t.symbol) } }
                         }
                         .onMove { m.config.tickers.move(fromOffsets: $0, toOffset: $1) }
                     }
                     .listStyle(.sidebar).scrollContentBackground(.hidden)
+                    .onDeleteCommand { remove() }
                     Divider()
                     HStack {
-                        Button { remove() } label: { Image(systemName: "minus") }
-                            .buttonStyle(.borderless).disabled(selected == nil).help("Remove the selected ticker")
+                        Button(role: .destructive) { remove() } label: {
+                            Label(selected.map { "Remove \($0)" } ?? "Remove", systemImage: "trash")
+                        }
+                        .controlSize(.regular).disabled(selected == nil)
+                        .help("Remove the selected ticker. The Delete key and a right-click do the same.")
                         Spacer()
-                        Text("Drag to reorder. The first is in the menu bar.").font(.caption2).foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .padding(12)
                 }
             }
             .frame(width: 270)
             .background(.black.opacity(0.12))
             Divider()
-            if let i = m.config.tickers.firstIndex(where: { $0.symbol == selected }) {
-                TickerDetail(t: $m.config.tickers[i], name: store.quotes[m.config.tickers[i].symbol]?.name ?? "")
+            if let sym = selected, m.config.tickers.contains(where: { $0.symbol == sym }) {
+                TickerDetail(t: Binding(get: { m.config.tickers.first { $0.symbol == sym } ?? Ticker(symbol: sym) },
+                                        set: { v in if let k = m.config.tickers.firstIndex(where: { $0.symbol == sym }) { m.config.tickers[k] = v } }),
+                             name: store.quotes[sym]?.name ?? "")
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "chart.xyaxis.line").font(.system(size: 30)).foregroundStyle(.tertiary)
@@ -1136,9 +1151,10 @@ struct TickersTab: View {
         if m.config.tickers.contains(where: { $0.symbol == v }) { selected = v; query = ""; found = [] }
     }
 
-    func remove() {
-        m.config.tickers.removeAll { $0.symbol == selected }
-        selected = nil
+    func remove(_ sym: String? = nil) {
+        guard let v = sym ?? selected else { return }
+        if selected == v { selected = nil }
+        DispatchQueue.main.async { m.config.tickers.removeAll { $0.symbol == v } }  // after the detail of it is gone
     }
 }
 
@@ -1168,7 +1184,7 @@ struct TickerDetail: View {
                     ForEach(Array(t.lines.indices), id: \.self) { i in
                         HStack {
                             TextField("Price", value: at(\.lines, i, Line(price: 1, label: "")).price, format: .number).frame(width: 90)
-                            TextField("Label", text: at(\.lines, i, Line(price: 1, label: "")).label, prompt: Text("Label, like buy below"))
+                            TextField("Label", text: limited(at(\.lines, i, Line(price: 1, label: "")).label), prompt: Text("Label, like buy below (30 characters)"))
                             minus { t.lines.remove(at: i) }
                         }
                         .labelsHidden()
@@ -1180,7 +1196,7 @@ struct TickerDetail: View {
                         let e = at(\.events, i, Marker(t: Date(), label: "", kind: .event))
                         HStack {
                             DatePicker("Date", selection: e.t, displayedComponents: .date).frame(width: 120)
-                            TextField("Label", text: e.label, prompt: Text("Label, like earnings"))
+                            TextField("Label", text: limited(e.label), prompt: Text("Label, like earnings (30 characters)"))
                             minus { t.events.remove(at: i) }
                         }
                         .labelsHidden()
