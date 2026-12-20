@@ -503,7 +503,7 @@ func alertTitle(_ symbol: String, _ r: Rule, _ q: Quote) -> String {
 // MARK: state
 
 let releasesPage = URL(string: "https://github.com/strias/stockbar/releases/latest")!
-let sponsorPage = URL(string: "https://github.com/sponsors/strias")!
+let sponsorPage = URL(string: "https://ko-fi.com/santiagotrias")!  // no account needed to tip, unlike GitHub Sponsors
 func newer(_ tag: String, than v: String) -> Bool { String(tag.drop { $0 == "v" }).compare(v, options: .numeric) == .orderedDescending }
 
 // A failed request keeps the last good numbers. After two missed refreshes the row and the menu bar title go dim.
@@ -1121,7 +1121,7 @@ func showAbout() {
     credits.append(NSAttributedString(string: "Stock prices and charts in the menu bar.\nMade by Santiago Trias.\n\n", attributes: base))
     for (text, url) in [("santiagotrias.com/stockbar", "https://santiagotrias.com/stockbar/"),
                         ("github.com/strias/stockbar", "https://github.com/strias/stockbar"),
-                        ("♥ Sponsor stockbar", sponsorPage.absoluteString),
+                        ("☕ Buy me a coffee", sponsorPage.absoluteString),
                         ("stockbar@santiagotrias.com", "mailto:stockbar@santiagotrias.com")] {
         var a = base
         a[.link] = URL(string: url)!
@@ -1168,7 +1168,7 @@ struct SettingsMenu: View {
             }))
                 .disabled(!inBundle)
             Button("About stockbar") { showAbout() }
-            Button("Sponsor stockbar…") { NSWorkspace.shared.open(sponsorPage) }
+            Button("Buy me a coffee…") { NSWorkspace.shared.open(sponsorPage) }
             Divider()
             Button("Quit stockbar") { NSApp.terminate(nil) }
         } label: {

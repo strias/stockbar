@@ -118,7 +118,7 @@ To report a bug or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Santiago Trias · [santiagotrias.com/stockbar](https://santiagotrias.com/stockbar/) · stockbar@santiagotrias.com
 
-stockbar is free. If it helps you, you can [sponsor it on GitHub](https://github.com/sponsors/strias).
+stockbar is free. If it helps you, you can [buy me a coffee on Ko-fi](https://ko-fi.com/santiagotrias) or [sponsor it on GitHub](https://github.com/sponsors/strias).
 
 ## License
 
