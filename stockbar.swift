@@ -29,6 +29,21 @@ struct Quote {
     let markers: [Marker]     // dividends and splits in the range
     var zone = TimeZone.current  // the time zone of the exchange
     var currency = ""            // USD, JPY ...; a row shows it when the list has more than one
+    var pre: Date? = nil                   // the start of pre-market trading of the session
+    var session: Range<Date>? = nil        // the regular hours of the last trading day
+
+    // 0 = pre-market, 1 = regular hours, 2 = after hours. Only 5-minute quotes hold the other hours.
+    func part(_ t: Date) -> Int { guard let s = session else { return 1 }; return t < s.lowerBound ? 0 : t >= s.upperBound ? 2 : 1 }
+
+    // The last price outside the regular hours, against the regular price. nil during regular hours.
+    var ext: (label: String, price: Double, change: Double)? {
+        guard let last = points.last, let pre, last.t >= pre, price > 0 else { return nil }
+        switch part(last.t) {
+        case 0: return ("Pre-market", last.p, (last.p / price - 1) * 100)
+        case 2: return ("After hours", last.p, (last.p / price - 1) * 100)
+        default: return nil
+        }
+    }
 }
 
 // Day and month limits are those of the exchange, not of the Mac: a Sydney clock is a day ahead of New York.
@@ -99,12 +114,15 @@ func parse(_ data: Data) -> Quote? {
             marks.append(Marker(t: Date(timeIntervalSince1970: d), label: "Split \(s)", kind: .split))
         }
     }
+    let tp = meta["currentTradingPeriod"] as? [String: [String: Any]]
+    let at = { (k: String, e: String) in (tp?[k]?[e] as? Double).map { Date(timeIntervalSince1970: $0) } }
     let closes = raw.compactMap { $0 as? Double }
     let prev = closes.count >= 2 ? closes[closes.count - 2] : base
     return Quote(name: (meta["shortName"] as? String) ?? "", price: price, base: base,
                  day: (price / prev - 1) * 100, change: (price / base - 1) * 100, points: pts, markers: marks,
                  zone: TimeZone(identifier: meta["exchangeTimezoneName"] as? String ?? "") ?? .current,
-                 currency: meta["currency"] as? String ?? "")
+                 currency: meta["currency"] as? String ?? "", pre: at("pre", "start"),
+                 session: at("regular", "start").flatMap { a in at("regular", "end").flatMap { a < $0 ? a..<$0 : nil } })
 }
 
 func get(_ url: URL, done: @escaping (Data?) -> Void) {
@@ -117,7 +135,9 @@ func get(_ url: URL, done: @escaping (Data?) -> Void) {
 
 func fetch(_ symbol: String, _ range: String, _ interval: String, done: @escaping (Quote?) -> Void) {
     let s = symbol.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? symbol
-    let u = URL(string: "https://query1.finance.yahoo.com/v8/finance/chart/\(s)?range=\(range)&interval=\(interval)&events=div,split")!
+    // 5-minute bars (the 1D chart and the mini chart) include pre-market and after-hours trading.
+    let pp = interval == "5m" ? "&includePrePost=true" : ""
+    let u = URL(string: "https://query1.finance.yahoo.com/v8/finance/chart/\(s)?range=\(range)&interval=\(interval)&events=div,split\(pp)")!
     get(u) { done($0.flatMap(parse)) }
 }
 
@@ -746,6 +766,12 @@ struct ChartView: View {
             placed.filter { abs($0.i - h) <= max(1, pts.count / 60) }.min { abs($0.i - h) < abs($1.i - h) }
         }
         let words = ranges.first { $0.code == range }?.words ?? ""
+        // 1D: pre-market and after hours are gray on a shaded band; the regular hours keep the color.
+        let parts = pts.map { range == "1d" ? q.part($0.t) : 1 }
+        let reg = parts.indices.filter { parts[$0] == 1 }
+        // Each part is its own line; the first point of a part also ends the part before, so the line has no gap.
+        let segs = pts.indices.flatMap { i in [(i, parts[i])] + (i > 0 && parts[i] != parts[i - 1] ? [(i, parts[i - 1])] : []) }
+        let bands = (reg.isEmpty ? [(0, pts.count - 1)] : [(0, reg[0]), (reg[reg.count - 1], pts.count - 1)]).filter { $0.0 < $0.1 }
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(money(shown?.p ?? q.price, cents: true)).font(.system(size: 22, weight: .semibold)).monospacedDigit()
@@ -754,6 +780,11 @@ struct ChartView: View {
                 } else {
                     Text(String(format: "%+.2f (%@)", q.price - q.price / (1 + ch / 100), pct(ch))).font(.callout.weight(.medium)).foregroundStyle(color).monospacedDigit()
                     Text(words).font(.caption).foregroundStyle(.secondary)
+                    if range == "1d", let e = q.ext {
+                        Spacer()
+                        Text("\(e.label) \(money(e.price, cents: true))  \(Text(String(format: "%+.2f (%@)", e.price - q.price, pct(e.change))).foregroundColor(tone(e.change)))")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
                 }
             }
             if let position {
@@ -774,11 +805,17 @@ struct ChartView: View {
             .font(.caption2.weight(.medium)).lineLimit(1)
             // x is the point number, not the time: a time axis draws long flat lines over nights and weekends.
             Chart {
-                ForEach(pts.indices, id: \.self) { i in
+                ForEach(bands.indices, id: \.self) { k in
+                    RectangleMark(xStart: .value("i", bands[k].0), xEnd: .value("i", bands[k].1), yStart: .value("lo", lo), yEnd: .value("hi", hi))
+                        .foregroundStyle(.white.opacity(0.05))
+                }
+                ForEach(reg, id: \.self) { i in
                     AreaMark(x: .value("i", i), yStart: .value("lo", lo), yEnd: .value("p", pts[i].p))
                         .foregroundStyle(LinearGradient(colors: [color.opacity(0.35), color.opacity(0)], startPoint: .top, endPoint: .bottom))
-                    LineMark(x: .value("i", i), y: .value("p", pts[i].p))
-                        .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                }
+                ForEach(segs.indices, id: \.self) { k in
+                    LineMark(x: .value("i", segs[k].0), y: .value("p", pts[segs[k].0].p), series: .value("part", segs[k].1))
+                        .foregroundStyle(segs[k].1 == 1 ? color : .gray).lineStyle(StrokeStyle(lineWidth: 1.6, lineJoin: .round))
                 }
                 if range == "1d" {
                     RuleMark(y: .value("prev", q.base)).foregroundStyle(.gray.opacity(0.7)).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -911,9 +948,17 @@ struct RowView: View {
                     HStack(spacing: columnGap) {
                         if let q {
                             // No cents from 10,000 up (BTC-USD, BRK-A), so the price fits its column; a shrink setting also shrank 120.46.
-                            Text(money(q.price, cents: q.price < 10_000)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
-                                .lineLimit(1)
-                                .frame(width: priceWidth, alignment: .trailing)
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(money(q.price, cents: q.price < 10_000)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                                    .lineLimit(1)
+                                // Outside the regular hours: the last trade, from the 5-minute bars. Wider than the column, so it grows to the left.
+                                if let e = store.sparks[symbol]?.ext {
+                                    Text("\(Image(systemName: e.label == "Pre-market" ? "sunrise.fill" : "moon.fill")) \(money(e.price, cents: e.price < 10_000)) \(Text(pct(e.change)).foregroundColor(tone(e.change)))")
+                                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).monospacedDigit()
+                                        .fixedSize().help("\(e.label) price")
+                                }
+                            }
+                            .frame(width: priceWidth, alignment: .trailing)
                             ForEach(store.config.columns, id: \.self) { pctCell(columnChange($0, q)) }
                         } else {
                             Text("no data").font(.caption).foregroundStyle(.secondary)
@@ -1638,6 +1683,14 @@ if args.contains("--check") {
     precondition(q.points.count == 3 && q.points[1].t == Date(timeIntervalSince1970: 30) && q.points[1].p == 100, "a null close must not shift the times")
     precondition(q.markers.count == 1 && q.markers[0].label == "Dividend 0.50", "dividends")
     precondition(parse(Data("{}".utf8)) == nil)
+    // Pre-market and after hours: the trading period of the meta splits the 5-minute bars.
+    let pp = #"{"chart":{"result":[{"meta":{"regularMarketPrice":100,"chartPreviousClose":90,"currentTradingPeriod":{"pre":{"start":10,"end":20},"regular":{"start":20,"end":40},"post":{"start":40,"end":60}}},"timestamp":[10,20,30,40,50],"indicators":{"quote":[{"close":[95,98,100,100,102]}]}}]}}"#
+    let e = parse(Data(pp.utf8))!
+    precondition(e.points.map { e.part($0.t) } == [0, 1, 1, 2, 2], "session parts")
+    precondition(e.ext?.label == "After hours" && e.ext?.price == 102 && abs(e.ext!.change - 2) < 1e-9, "after hours")
+    precondition(Quote(name: "", price: 100, base: 90, day: 0, change: 0, points: Array(e.points.prefix(1)), markers: [], pre: e.pre, session: e.session).ext?.label == "Pre-market", "pre-market")
+    precondition(Quote(name: "", price: 100, base: 90, day: 0, change: 0, points: Array(e.points.prefix(3)), markers: [], pre: e.pre, session: e.session).ext == nil, "regular hours")
+    precondition(q.ext == nil && q.part(Date()) == 1, "no trading period: no extended hours")
 
     // The flat file of v1.0.0 reads as before.
     let flat = parseConfig("# c\ntickers:\n  - aapl # first\n  - \"VOO\"\n  - AAPL\nrefresh_seconds: 60\ndefault_range: 5d\n")

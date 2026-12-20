@@ -11,6 +11,7 @@ Your stocks in the menu bar of your Mac: prices, charts, your own buy and sell l
 - The menu bar shows your first ticker and its change today.
 - Click it for a panel with every ticker, a small chart of its day (the dashed line is the close before), its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
 - Click a row to open its chart. Switch between 1D, 5D, 1M, 6M, YTD, 1Y and 5Y. Hover to read the price at any point.
+- See pre-market and after-hours prices. Outside the regular hours, a small line under the price shows the last trade (a sunrise for pre-market, a moon for after hours). The 1D chart shows those hours in gray.
 - Add your own price lines and dated events to each chart, each in one of five colors. Dividends (blue) and splits (yellow) show automatically. A future event shows above the chart until its day comes.
 - Enter the shares you own and what you paid. The panel shows the value, the gain today and the total gain of each position and of all of them, and draws your cost on the chart. The eye button hides the amounts and keeps the percentages.
 - Change everything in a Settings window, with a ticker search. No need to edit a file.
@@ -77,7 +78,7 @@ menu_bar: ticker
 ## Good to know
 
 - **Where is the button?** On a MacBook with a notch, macOS hides menu bar items when the bar is full. stockbar asks for a place near the right side on its first start. Hold Cmd and drag the button to move it.
-- **How live is the data?** The app asks for new prices every `refresh_seconds` and each time you open the panel. Prices are for the regular session. Mutual funds get one price a day. Alerts can be as late as `refresh_seconds`.
+- **How live is the data?** The app asks for new prices every `refresh_seconds` and each time you open the panel. The price and the change columns are for the regular session; pre-market and after-hours trades show apart, on US exchanges that have them. Mutual funds get one price a day. Alerts can be as late as `refresh_seconds`.
 - **Old numbers.** If Yahoo does not answer for a ticker, its row keeps the last numbers. After two missed refreshes the row goes dim, and so does the menu bar title when it is the first ticker.
 - **Many tickers.** When the list is higher than the screen, the rows scroll.
 - **Data source.** Prices and dividends come from the public chart endpoint of Yahoo Finance. It is not an official API and it can change or stop. This project is not affiliated with Yahoo.
