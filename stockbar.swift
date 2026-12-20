@@ -57,7 +57,6 @@ let ranges: [(label: String, code: String, interval: String, words: String)] = [
     ("5Y", "5y", "1wk", "past 5 years"),
 ]
 // The change against the last close before `cut` (the start of a range), from daily points.
-// Yahoo's 1-month range starts at midnight one month back, so its base is the close of the day before.
 func change(_ q: Quote, since cut: Date) -> Double? {
     guard let ref = q.points.last(where: { $0.t < cut })?.p, ref > 0 else { return nil }
     return (q.price / ref - 1) * 100
@@ -78,7 +77,13 @@ func columnChange(_ label: String, _ q: Quote, now: Date = Date()) -> Double? {
         guard c.count >= 6, c[c.count - 6] > 0 else { return nil }
         return (q.price / c[c.count - 6] - 1) * 100
     case "YTD": return change(q, since: cal(q.zone).date(from: cal(q.zone).dateComponents([.year], from: now))!)
-    default: return change(q, since: monthStart(now, months: ["1M": 1, "3M": 3, "6M": 6, "1Y": 12][label] ?? 1, zone: q.zone))
+    default:
+        // Yahoo counts back from the last trading day, not from today: on Sunday 20 Dec 2026 its 1M base was
+        // the close of 18 Nov (Friday 18 Dec minus a month), and 3M, 6M and 1Y agreed (2026-12-20).
+        // So the base is the close of that date, or of the last trading day before it.
+        guard let last = q.points.last?.t else { return nil }
+        let day = monthStart(last, months: ["1M": 1, "3M": 3, "6M": 6, "1Y": 12][label] ?? 1, zone: q.zone)
+        return change(q, since: cal(q.zone).date(byAdding: .day, value: 1, to: day)!)
     }
 }
 
@@ -1801,9 +1806,14 @@ if args.contains("--check") {
     let friday = dayFormat.date(from: "2026-12-18")!.addingTimeInterval(34_200)
     let fq = Quote(name: "", price: 1, base: 1, day: 6, change: 0, points: [Point(t: friday, p: 1)], markers: [])
     precondition(tradingDay(fq) == "2026-12-18", "trading day")
-    // The 1M column: the close before the start of the month range.
-    let mq = Quote(name: "", price: 120, base: 1, day: 0, change: 0, points: [Point(t: dayFormat.date(from: "2026-11-17")!.addingTimeInterval(34_200), p: 100), Point(t: dayFormat.date(from: "2026-11-18")!.addingTimeInterval(34_200), p: 110)], markers: [])
-    precondition(abs(change(mq, since: monthStart(dayFormat.date(from: "2026-12-18")!.addingTimeInterval(50_000)))! - 20) < 1e-9, "1M base is the day before the range")
+    // The 1M column: the close of the same date a month before the last trading day, on any day of the week.
+    let bar = { (d: String, p: Double) in Point(t: dayFormat.date(from: d)!.addingTimeInterval(34_200), p: p) }
+    let mq = Quote(name: "", price: 132, base: 1, day: 0, change: 0, points: [bar("2026-11-17", 100), bar("2026-11-18", 110), bar("2026-11-20", 120), bar("2026-12-18", 132)], markers: [])
+    precondition(abs(columnChange("1M", mq, now: dayFormat.date(from: "2026-12-20")!)! - 20) < 1e-9, "1M base on a Sunday: 18 Nov")
+    precondition(abs(columnChange("1M", mq, now: dayFormat.date(from: "2026-12-18")!.addingTimeInterval(50_000))! - 20) < 1e-9, "1M base on the Friday: 18 Nov")
+    // A month before Monday 21 Dec is Saturday 21 Nov: the base is the Friday close.
+    let mq2 = Quote(name: "", price: 132, base: 1, day: 0, change: 0, points: mq.points + [bar("2026-12-21", 132)], markers: [])
+    precondition(abs(columnChange("1M", mq2)! - 10) < 1e-9, "1M base on a weekend date: the trading day before")
 
     // Markers go on the first point of their day, and not outside the chart.
     let day0 = dayFormat.date(from: "2026-03-02")!  // a Monday
