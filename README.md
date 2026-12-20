@@ -6,6 +6,8 @@ Your stocks in the menu bar of your Mac: prices, charts, your own buy and sell l
 
 **[Download stockbar for macOS](https://github.com/strias/stockbar/releases/latest/download/stockbar.dmg)** · macOS 14 or later · [santiagotrias.com/stockbar](https://santiagotrias.com/stockbar/)
 
+☕ stockbar is free. If it helps you, [buy me a coffee on Ko-fi](https://ko-fi.com/santiagotrias) (no account needed) or [sponsor it on GitHub](https://github.com/sponsors/strias).
+
 <p align="center"><img src="docs/screenshot.png" width="380" alt="The stockbar panel with a one-year chart open"></p>
 
 - The menu bar shows your first ticker and its change today.
@@ -117,8 +119,6 @@ To report a bug or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Contact
 
 Santiago Trias · [santiagotrias.com/stockbar](https://santiagotrias.com/stockbar/) · stockbar@santiagotrias.com
-
-stockbar is free. If it helps you, you can [buy me a coffee on Ko-fi](https://ko-fi.com/santiagotrias) or [sponsor it on GitHub](https://github.com/sponsors/strias).
 
 ## License
 

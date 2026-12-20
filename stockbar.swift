@@ -1292,6 +1292,12 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             Picker("", selection: $tab) { Text("Tickers").tag(0); Text("General").tag(1) }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 220).padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .trailing) {
+                    Link(destination: sponsorPage) { Text("☕ Buy me a coffee").font(.callout.weight(.medium)) }
+                        .foregroundStyle(Color(red: 1, green: 0.37, blue: 0.36)).padding(.trailing, 16)  // the Ko-fi coral
+                        .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
+                }
             if let e = m.error {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
