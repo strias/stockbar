@@ -1295,7 +1295,7 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .trailing) {
                     Link(destination: sponsorPage) { Text("☕ Buy me a coffee").font(.callout.weight(.medium)) }
-                        .foregroundStyle(Color(red: 1, green: 0.37, blue: 0.36)).padding(.trailing, 16)  // the Ko-fi coral
+                        .padding(.trailing, 16)  // the system link color: red, green and amber mean prices or warnings in this app
                         .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
                 }
             if let e = m.error {
