@@ -11,6 +11,8 @@ $(APP): stockbar.swift Info.plist art/AppIcon.icns
 	cp art/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	mv stockbar.new $(BIN)
 	codesign --force --sign - $(APP)
+	# A new date on the bundle: without it macOS can keep a placeholder for a changed icon.
+	touch $(APP)
 
 # The self-checks need no network. check-live also asks Yahoo, and reads your config.
 check: build
