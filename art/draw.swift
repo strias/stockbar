@@ -15,8 +15,8 @@ func png(_ w: Int, _ h: Int, _ name: String, _ draw: (CGContext) -> Void) {
     try! rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(name))
 }
 
-// The icon: a dark rounded square (the macOS grid: an 824 body in 1024), a rising green line with its area,
-// a dashed line at the start price, and a thin bar at the top for the menu bar.
+// The icon: a dark rounded square (the macOS grid: an 824 body in 1024) with the mark: a bar cut in two by a
+// price line. The points are those of the logo on its 256 grid (y down), so the icon and the logo files agree.
 func icon(_ c: CGContext, _ s: CGFloat) {
     let body = CGRect(x: 100, y: 100, width: 824, height: 824).applying(CGAffineTransform(scaleX: s, y: s))
     let r = 185 * s
@@ -30,28 +30,23 @@ func icon(_ c: CGContext, _ s: CGFloat) {
     let bg = CGGradient(colorsSpace: nil, colors: [NSColor(red: 0.13, green: 0.15, blue: 0.18, alpha: 1).cgColor,
                                                     NSColor(red: 0.05, green: 0.06, blue: 0.07, alpha: 1).cgColor] as CFArray, locations: [0, 1])!
     c.drawLinearGradient(bg, start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.minY), options: [])
-    // The menu bar strip.
-    c.setFillColor(NSColor.white.withAlphaComponent(0.07).cgColor)
-    c.fill(CGRect(x: body.minX, y: body.maxY - 120 * s, width: body.width, height: 120 * s))
-    c.setFillColor(green.cgColor)
-    c.fill(CGRect(x: body.minX + 96 * s, y: body.maxY - 72 * s, width: 150 * s, height: 26 * s).insetBy(dx: 0, dy: 0))
-    c.setFillColor(NSColor.white.withAlphaComponent(0.35).cgColor)
-    c.fill(CGRect(x: body.minX + 270 * s, y: body.maxY - 72 * s, width: 90 * s, height: 26 * s))
-    // The chart.
-    let ys: [CGFloat] = [0.30, 0.24, 0.38, 0.33, 0.47, 0.42, 0.58, 0.52, 0.70, 0.66, 0.82]
-    let left = body.minX - 20 * s, right = body.maxX + 20 * s, bottom = body.minY + 120 * s, top = body.maxY - 200 * s
-    let pts = ys.enumerated().map { CGPoint(x: left + (right - left) * CGFloat($0.offset) / CGFloat(ys.count - 1), y: bottom + (top - bottom) * $0.element) }
-    let line = CGMutablePath(); line.addLines(between: pts)
-    let area = line.mutableCopy()!; area.addLine(to: CGPoint(x: right, y: body.minY)); area.addLine(to: CGPoint(x: left, y: body.minY)); area.closeSubpath()
-    c.saveGState(); c.addPath(area); c.clip()
-    let fill = CGGradient(colorsSpace: nil, colors: [green.withAlphaComponent(0.55).cgColor, green.withAlphaComponent(0).cgColor] as CFArray, locations: [0, 1])!
-    c.drawLinearGradient(fill, start: CGPoint(x: 0, y: top), end: CGPoint(x: 0, y: body.minY), options: [])
-    c.restoreGState()
-    c.setStrokeColor(NSColor.white.withAlphaComponent(0.35).cgColor); c.setLineWidth(8 * s); c.setLineDash(phase: 0, lengths: [22 * s, 18 * s])
-    c.move(to: CGPoint(x: left, y: pts[0].y)); c.addLine(to: CGPoint(x: right, y: pts[0].y)); c.strokePath()
-    c.setLineDash(phase: 0, lengths: [])
-    c.setStrokeColor(green.cgColor); c.setLineWidth(34 * s); c.setLineJoin(.round); c.setLineCap(.round)
-    c.addPath(line); c.strokePath()
+    let m = 2.7 * s  // the 208-wide mark at 562 of the 1024 canvas
+    var t = CGAffineTransform(a: m, b: 0, c: 0, d: -m, tx: 166.4 * s, ty: 857.6 * s)
+    func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+    let top = CGMutablePath()
+    top.move(to: p(48, 64))
+    top.addArc(tangent1End: p(232, 64), tangent2End: p(232, 92), radius: 24)
+    // addLine, not addLines: addLines starts a new subpath, which cuts a sliver out of the shape.
+    for q in [p(232, 92), p(168, 92), p(136, 124), p(112, 100), p(72, 140), p(24, 140)] { top.addLine(to: q) }
+    top.addArc(tangent1End: p(24, 64), tangent2End: p(48, 64), radius: 24)
+    top.closeSubpath()
+    let low = CGMutablePath()
+    low.addLines(between: [p(24, 164), p(72, 164), p(112, 124), p(136, 148), p(168, 116), p(232, 116)])
+    low.addArc(tangent1End: p(232, 192), tangent2End: p(24, 192), radius: 24)
+    low.addArc(tangent1End: p(24, 192), tangent2End: p(24, 164), radius: 24)
+    low.closeSubpath()
+    c.addPath(top.copy(using: &t)!); c.setFillColor(NSColor(red: 0.957, green: 0.965, blue: 0.969, alpha: 1).cgColor); c.fillPath()
+    c.addPath(low.copy(using: &t)!); c.setFillColor(green.cgColor); c.fillPath()
     c.restoreGState()
 }
 
