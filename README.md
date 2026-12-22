@@ -8,9 +8,13 @@ Your stocks at a glance, in the menu bar of your Mac: prices, charts, your own b
 
 VeoStocks was named **stockbar** before version 1.6.0. It is the same app: [how to update](#install).
 
+⭐ If you like it, a star helps other people find it.
+
 ☕ VeoStocks is free. If it helps you, [buy me a coffee on Ko-fi](https://ko-fi.com/santiagotrias) (no account needed) or [sponsor it on GitHub](https://github.com/sponsors/strias).
 
-<p align="center"><img src="docs/screenshot.png" width="380" alt="The VeoStocks panel with the chart of the day open"></p>
+<p align="center"><img src="docs/menubar.png" width="520" alt="VeoStocks in the macOS menu bar, with its panel open: a six-month chart of AAPL with a sell line, a buy line and a dated event"></p>
+
+<p align="center"><a href="https://santiagotrias.com/veostocks/">Watch the 23-second video</a></p>
 
 - The menu bar shows your first ticker and its change today.
 - Click it for a panel with every ticker, a small chart of its day (the dashed line is the close before), its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
