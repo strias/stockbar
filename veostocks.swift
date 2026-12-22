@@ -1,7 +1,7 @@
-// stockbar: stock prices and charts in the macOS menu bar. One file, no dependency.
-// Build, check, install and release: see the Makefile (it builds stockbar.app around this file).
-// Configuration: ~/Library/Application Support/stockbar/config.yaml (STOCKBAR_CONFIG=<path> overrides it).
-// Picture of the panel with no screen access: stockbar --snapshot out.png [range]
+// VeoStocks (stockbar before 1.6.0): stock prices and charts in the macOS menu bar. One file, no dependency.
+// Build, check, install and release: see the Makefile (it builds VeoStocks.app around this file).
+// Configuration: ~/Library/Application Support/veostocks/config.yaml (VEOSTOCKS_CONFIG=<path> overrides it).
+// Picture of the panel with no screen access: VeoStocks --snapshot out.png [range]
 import AppKit
 import SwiftUI
 import Charts
@@ -380,7 +380,7 @@ func configText(_ c: Config) -> String {
         return "        - " + head + (l.isEmpty ? "" : " " + l) + "\n"
     }
     var o = """
-    # stockbar configuration. Change it in Settings (the gear menu) or here by hand.
+    # VeoStocks configuration. Change it in Settings (the gear menu) or here by hand.
     # Settings writes the whole file again, so comments you add here go.
     # Use Yahoo Finance symbols: AAPL, VOO, BTC-USD, ^GSPC, EURUSD=X ...
     # The first ticker shows in the menu bar.
@@ -413,7 +413,7 @@ func configText(_ c: Config) -> String {
 }
 
 let exampleConfig = """
-# stockbar configuration. The app reads this file again at each refresh.
+# VeoStocks configuration. The app reads this file again at each refresh.
 # Use Yahoo Finance symbols: AAPL, VOO, BTC-USD, ^GSPC, EURUSD=X ...
 # The first ticker shows in the menu bar.
 tickers:
@@ -446,19 +446,26 @@ menu_bar: ticker
 """
 
 let configFile: URL = {
-    if let p = ProcessInfo.processInfo.environment["STOCKBAR_CONFIG"] { return URL(fileURLWithPath: p) }
+    let env = ProcessInfo.processInfo.environment
+    // The old variable still counts: without it, an old test command would read the real config.
+    if let p = env["VEOSTOCKS_CONFIG"] ?? env["STOCKBAR_CONFIG"] { return URL(fileURLWithPath: p) }
     return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("stockbar/config.yaml")
+        .appendingPathComponent("veostocks/config.yaml")
 }()
+
+// The app was named stockbar before 1.6.0. Version 1.0.0 kept the file next to the program, in ~/Applications/stockbar.
+let oldConfigs = [FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("stockbar/config.yaml"),
+                  FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/stockbar/config.yaml")]
+
+// A copy, not a move: the old app still works. Never writes over a file.
+func copyFirst(_ from: [URL], to: URL) -> Bool {
+    from.contains { (try? FileManager.default.copyItem(at: $0, to: to)) != nil }
+}
 
 func loadConfig() -> Config {
     if !FileManager.default.fileExists(atPath: configFile.path) {
         try? FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // Version 1.0.0 kept the file next to the program; the README installed it in ~/Applications/stockbar.
-        let old = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/stockbar/config.yaml")
-        if (try? FileManager.default.copyItem(at: old, to: configFile)) == nil {
-            try? exampleConfig.write(to: configFile, atomically: true, encoding: .utf8)
-        }
+        if !copyFirst(oldConfigs, to: configFile) { try? exampleConfig.write(to: configFile, atomically: true, encoding: .utf8) }
     }
     return readConfig(configFile)
 }
@@ -502,7 +509,7 @@ func alertTitle(_ symbol: String, _ r: Rule, _ q: Quote) -> String {
 
 // MARK: state
 
-let releasesPage = URL(string: "https://github.com/strias/stockbar/releases/latest")!
+let releasesPage = URL(string: "https://github.com/strias/veostocks/releases/latest")!
 let sponsorPage = URL(string: "https://ko-fi.com/santiagotrias")!  // no account needed to tip, unlike GitHub Sponsors
 func newer(_ tag: String, than v: String) -> Bool { String(tag.drop { $0 == "v" }).compare(v, options: .numeric) == .orderedDescending }
 
@@ -549,7 +556,7 @@ final class Store: ObservableObject {
         if let t = d.string(forKey: "updateTag"), newer(t, than: v) { update = String(t.drop { $0 == "v" }) } else { update = nil }
         guard Date().timeIntervalSince1970 - d.double(forKey: "updateCheck") > 86_400 else { return }
         d.set(Date().timeIntervalSince1970, forKey: "updateCheck")
-        get(URL(string: "https://api.github.com/repos/strias/stockbar/releases/latest")!) { data in
+        get(URL(string: "https://api.github.com/repos/strias/veostocks/releases/latest")!) { data in
             guard let tag = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["tag_name"] as? String else { return }
             DispatchQueue.main.async { d.set(tag, forKey: "updateTag"); if newer(tag, than: v) { self.update = String(tag.drop { $0 == "v" }) } }
         }
@@ -1119,10 +1126,10 @@ func showAbout() {
     style.alignment = .center
     let base: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
     credits.append(NSAttributedString(string: "Stock prices and charts in the menu bar.\nMade by Santiago Trias.\n\n", attributes: base))
-    for (text, url) in [("santiagotrias.com/stockbar", "https://santiagotrias.com/stockbar/"),
-                        ("github.com/strias/stockbar", "https://github.com/strias/stockbar"),
+    for (text, url) in [("santiagotrias.com/veostocks", "https://santiagotrias.com/veostocks/"),
+                        ("github.com/strias/veostocks", "https://github.com/strias/veostocks"),
                         ("☕ Buy me a coffee", sponsorPage.absoluteString),
-                        ("stockbar@santiagotrias.com", "mailto:stockbar@santiagotrias.com")] {
+                        ("veostocks@santiagotrias.com", "mailto:veostocks@santiagotrias.com")] {
         var a = base
         a[.link] = URL(string: url)!
         credits.append(NSAttributedString(string: text, attributes: a))
@@ -1167,10 +1174,10 @@ struct SettingsMenu: View {
                 if on && SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
             }))
                 .disabled(!inBundle)
-            Button("About stockbar") { showAbout() }
+            Button("About VeoStocks") { showAbout() }
             Button("Buy me a coffee…") { NSWorkspace.shared.open(sponsorPage) }
             Divider()
-            Button("Quit stockbar") { NSApp.terminate(nil) }
+            Button("Quit VeoStocks") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "gearshape.fill").foregroundStyle(.secondary)
         }
@@ -1195,7 +1202,8 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     var alerting = false { didSet { showTitle() } }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        item.autosaveName = "stockbar"
+        replaceOldCopy()
+        item.autosaveName = "stockbar"  // the name before 1.6.0: a new one loses the place that the user picked
         NSApp.mainMenu = editMenu()
         if args.contains("--settings") { DispatchQueue.main.async { showSettings(self.store) } }  // for a visual check
         item.button?.target = self
@@ -1570,7 +1578,7 @@ struct TickerDetail: View {
                         .labelsHidden()
                     }
                     Button { t.alerts.append(.move(5)) } label: { Label("Add an alert", systemImage: "plus") }.buttonStyle(.borderless)
-                } header: { sectionTitle("Alerts", "A macOS notification. Above and below notify when the price crosses the value; a day move notifies once a day. stockbar checks at each refresh, while the Mac is awake.") }
+                } header: { sectionTitle("Alerts", "A macOS notification. Above and below notify when the price crosses the value; a day move notifies once a day. VeoStocks checks at each refresh, while the Mac is awake.") }
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
@@ -1617,7 +1625,7 @@ struct GeneralTab: View {
                 Stepper(value: $m.config.refresh, in: 30...3600, step: 30) {
                     Text("Every \(Int(m.config.refresh) / 60 > 0 && Int(m.config.refresh) % 60 == 0 ? "\(Int(m.config.refresh) / 60) min" : "\(Int(m.config.refresh)) s")")
                 }
-            } header: { Text("Refresh") } footer: { Text("How often stockbar gets new prices. A panel open also gets them.").font(.caption).foregroundStyle(.secondary) }
+            } header: { Text("Refresh") } footer: { Text("How often VeoStocks gets new prices. A panel open also gets them.").font(.caption).foregroundStyle(.secondary) }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -1631,7 +1639,7 @@ func showSettings(_ store: Store) {
         let m = SettingsModel()
         m.onSaved = { store.refresh() }
         let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(m: m, store: store)))
-        w.title = "stockbar Settings"
+        w.title = "VeoStocks Settings"
         w.styleMask = [.titled, .closable, .miniaturizable]
         w.isReleasedWhenClosed = false
         w.center()
@@ -1681,8 +1689,30 @@ func setLogin(_ on: Bool) throws {
     if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
 }
 
+// An update from stockbar (before 1.6.0) leaves two apps with the same bundle id: stop the old one and offer to remove it.
+func replaceOldCopy() {
+    guard inBundle, let id = Bundle.main.bundleIdentifier else { return }
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0.bundleURL?.lastPathComponent == "stockbar.app" }
+    running.forEach { $0.terminate() }
+    let folders = [Bundle.main.bundleURL.deletingLastPathComponent(), URL(fileURLWithPath: "/Applications"),
+                   FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+    let found = Set((running.compactMap(\.bundleURL) + folders.map { $0.appendingPathComponent("stockbar.app") }).map(\.standardizedFileURL.path))
+        .filter { Bundle(path: $0)?.bundleIdentifier == id }
+    guard !found.isEmpty, !UserDefaults.standard.bool(forKey: "keepOldCopy") else { return }
+    let a = NSAlert()
+    a.messageText = "stockbar is now VeoStocks"
+    a.informativeText = "It is the same app with a new name. Your tickers, holdings, lines and alerts are here.\n\nMove the old stockbar app to the Trash?"
+    a.addButton(withTitle: "Move to Trash")
+    a.addButton(withTitle: "Keep It")
+    NSApp.activate()
+    guard a.runModal() == .alertFirstButtonReturn else { UserDefaults.standard.set(true, forKey: "keepOldCopy"); return }
+    let login = SMAppService.mainApp.status == .enabled
+    do { for p in found { try FileManager.default.trashItem(at: URL(fileURLWithPath: p), resultingItemURL: nil) } } catch { NSAlert(error: error).runModal(); return }
+    if login { try? SMAppService.mainApp.unregister(); try? setLogin(true) }  // the login item opened the old app
+}
+
 if args.contains("--install") || args.contains("--uninstall") {
-    guard inBundle else { print("run this from stockbar.app/Contents/MacOS/stockbar"); exit(1) }
+    guard inBundle else { print("run this from VeoStocks.app/Contents/MacOS/VeoStocks"); exit(1) }
     do { try setLogin(args.contains("--install")) } catch { print("login item: \(error.localizedDescription)"); exit(1) }
     let st = SMAppService.mainApp.status
     print("open at login: \(st == .enabled ? "on" : st == .requiresApproval ? "needs your approval in System Settings > General > Login Items" : "off")")
@@ -1761,7 +1791,19 @@ if args.contains("--check") {
     precondition(configText(parseConfig(ex)) == ex && parseConfig(ex).tickers.count == 5, "example round trip")
 
     // The settings model: many quick changes give one write; a file with an error is not written.
-    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("stockbar-test-\(getpid()).yaml")
+    // The move from the old name: only the old file, both files (the new one stays), no file.
+    let mv = FileManager.default.temporaryDirectory.appendingPathComponent("veostocks-move-\(getpid())")
+    try! FileManager.default.createDirectory(at: mv, withIntermediateDirectories: true)
+    let (o1, o2, dst) = (mv.appendingPathComponent("a"), mv.appendingPathComponent("b"), mv.appendingPathComponent("new"))
+    precondition(!copyFirst([o1, o2], to: dst) && !FileManager.default.fileExists(atPath: dst.path), "no old config")
+    try! "old".write(to: o2, atomically: true, encoding: .utf8)
+    precondition(copyFirst([o1, o2], to: dst) && (try! String(contentsOf: dst, encoding: .utf8)) == "old", "the old config moves")
+    precondition(FileManager.default.fileExists(atPath: o2.path), "the old config stays")
+    try! "mine".write(to: dst, atomically: true, encoding: .utf8)
+    precondition(!copyFirst([o1, o2], to: dst) && (try! String(contentsOf: dst, encoding: .utf8)) == "mine", "a new config is never replaced")
+    try? FileManager.default.removeItem(at: mv)
+
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("veostocks-test-\(getpid()).yaml")
     try! "tickers:\n  - VOO\n".write(to: tmp, atomically: true, encoding: .utf8)
     let m = SettingsModel(file: tmp)
     var saves = 0
@@ -1922,7 +1964,7 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
 
 // A new item goes to the far left, and the notch hides it when the menu bar is full.
 // Ask for a place near the right side the first time; a Cmd-drag by the user replaces this value.
-let posKey = "NSStatusItem Preferred Position stockbar"
+let posKey = "NSStatusItem Preferred Position stockbar"  // follows autosaveName
 if UserDefaults.standard.object(forKey: posKey) == nil { UserDefaults.standard.set(300.0, forKey: posKey) }
 
 let app = NSApplication.shared

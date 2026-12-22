@@ -1,5 +1,6 @@
+VeoStocks.app/
+veostocks.new
 stockbar.app/
-stockbar.new
 dist/
 .DS_Store
 # a --snapshot picture can show your tickers

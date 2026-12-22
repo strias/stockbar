@@ -1,16 +1,16 @@
-# Contributing to stockbar
+# Contributing to VeoStocks
 
 Thank you for your help. Bug reports, ideas and pull requests are all welcome.
 
 ## Report a bug
 
-Open an [issue](https://github.com/strias/stockbar/issues). Give:
+Open an [issue](https://github.com/strias/veostocks/issues). Give:
 
-- The stockbar version (gear menu → About) and the macOS version.
+- The VeoStocks version (gear menu → About) and the macOS version.
 - What you did, what you expected, and what happened.
 - The ticker symbols, if the problem is with one stock. Remove anything personal from your config before you paste it.
 
-A security problem goes by email to stockbar@santiagotrias.com, not to a public issue.
+A security problem goes by email to veostocks@santiagotrias.com, not to a public issue.
 
 ## Suggest a feature
 
@@ -27,7 +27,7 @@ Open an issue before you write a large change, so that we can agree on the desig
 
 ## Rules of the project
 
-- **One file, no dependencies.** All the code is in `stockbar.swift`. Do not add packages or frameworks outside the macOS SDK.
+- **One file, no dependencies.** All the code is in `veostocks.swift`. Do not add packages or frameworks outside the macOS SDK.
 - **The YAML reader stays small.** It reads only the form in the README. Extend it only for a new setting.
 - **Privacy.** The app sends only ticker symbols, and only to Yahoo Finance. One request a day to the GitHub releases of this project finds a newer version. No analytics, no accounts, no other servers.
 - **Keep it simple.** A small change that does one thing is easier to review and merge.

@@ -1,14 +1,14 @@
 <p align="center"><img src="docs/icon.png" width="128" alt=""></p>
 
-# stockbar
+# VeoStocks
 
 Your stocks in the menu bar of your Mac: prices, charts, your own buy and sell lines, and alerts. Free, with no account.
 
-**[Download stockbar for macOS](https://github.com/strias/stockbar/releases/latest/download/stockbar.dmg)** · macOS 14 or later · [santiagotrias.com/stockbar](https://santiagotrias.com/stockbar/)
+**[Download VeoStocks for macOS](https://github.com/strias/veostocks/releases/latest/download/veostocks.dmg)** · macOS 14 or later · [santiagotrias.com/veostocks](https://santiagotrias.com/veostocks/)
 
-☕ stockbar is free. If it helps you, [buy me a coffee on Ko-fi](https://ko-fi.com/santiagotrias) (no account needed) or [sponsor it on GitHub](https://github.com/sponsors/strias).
+☕ VeoStocks is free. If it helps you, [buy me a coffee on Ko-fi](https://ko-fi.com/santiagotrias) (no account needed) or [sponsor it on GitHub](https://github.com/sponsors/strias).
 
-<p align="center"><img src="docs/screenshot.png" width="380" alt="The stockbar panel with a one-year chart open"></p>
+<p align="center"><img src="docs/screenshot.png" width="380" alt="The VeoStocks panel with a one-year chart open"></p>
 
 - The menu bar shows your first ticker and its change today.
 - Click it for a panel with every ticker, a small chart of its day (the dashed line is the close before), its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
@@ -25,13 +25,13 @@ Your stocks in the menu bar of your Mac: prices, charts, your own buy and sell l
 
 You need macOS 14 or later, on Apple silicon or Intel.
 
-1. Download **stockbar.dmg** from the [latest release](https://github.com/strias/stockbar/releases/latest).
-2. Open it and drag **stockbar** to **Applications**.
-3. Open stockbar from Applications. It shows in the menu bar, not in the Dock.
+1. Download **veostocks.dmg** from the [latest release](https://github.com/strias/veostocks/releases/latest).
+2. Open it and drag **VeoStocks** to **Applications**.
+3. Open VeoStocks from Applications. It shows in the menu bar, not in the Dock.
 4. Allow notifications when macOS asks, if you want alerts.
 5. In the gear menu at the top right of the panel, tick **Open at login**.
 
-To remove it: untick **Open at login** in the gear menu, quit it, and delete the app. Your settings are in `~/Library/Application Support/stockbar/`.
+To remove it: untick **Open at login** in the gear menu, quit it, and delete the app. Your settings are in `~/Library/Application Support/veostocks/`.
 
 ## Configure
 
@@ -39,7 +39,7 @@ Open the gear menu in the panel and click **Settings…** (⌘,). There you can 
 
 <p align="center"><img src="docs/settings.png" width="560" alt="The Settings window with the ticker list and the price lines, events and alerts of AAPL"></p>
 
-The settings live in a plain file, `~/Library/Application Support/stockbar/config.yaml`. To edit it by hand, click **Edit config file…** in the gear menu. The app reads it again at each refresh, so there is no restart. The Settings window writes the whole file again, so comments you add by hand go. If the file has an error, the window shows it and changes nothing until you correct it.
+The settings live in a plain file, `~/Library/Application Support/veostocks/config.yaml`. To edit it by hand, click **Edit config file…** in the gear menu. The app reads it again at each refresh, so there is no restart. The Settings window writes the whole file again, so comments you add by hand go. If the file has an error, the window shows it and changes nothing until you correct it.
 
 ```yaml
 # The first ticker shows in the menu bar.
@@ -79,26 +79,26 @@ menu_bar: ticker
 
 ## Good to know
 
-- **Where is the button?** On a MacBook with a notch, macOS hides menu bar items when the bar is full. stockbar asks for a place near the right side on its first start. Hold Cmd and drag the button to move it.
+- **Where is the button?** On a MacBook with a notch, macOS hides menu bar items when the bar is full. VeoStocks asks for a place near the right side on its first start. Hold Cmd and drag the button to move it.
 - **How live is the data?** The app asks for new prices every `refresh_seconds` and each time you open the panel. The price and the change columns are for the regular session; pre-market and after-hours trades show apart, on US exchanges that have them. Mutual funds get one price a day. Alerts can be as late as `refresh_seconds`.
 - **Old numbers.** If Yahoo does not answer for a ticker, its row keeps the last numbers. After two missed refreshes the row goes dim, and so does the menu bar title when it is the first ticker.
 - **Many tickers.** When the list is higher than the screen, the rows scroll.
 - **Data source.** Prices and dividends come from the public chart endpoint of Yahoo Finance. It is not an official API and it can change or stop. This project is not affiliated with Yahoo.
-- **Privacy.** The app sends Yahoo your ticker symbols and the text you type in the ticker search, and nothing else. One time a day it asks GitHub for the number of the latest version; it sends nothing about you. It collects nothing. Your holdings, lines, events and alerts stay on your Mac. [Privacy details](https://santiagotrias.com/stockbar/#privacy).
-- **Alerts need the Mac awake.** stockbar checks at each refresh. After sleep it checks at the next refresh, so an alert can be late but it is not lost.
+- **Privacy.** The app sends Yahoo your ticker symbols and the text you type in the ticker search, and nothing else. One time a day it asks GitHub for the number of the latest version; it sends nothing about you. It collects nothing. Your holdings, lines, events and alerts stay on your Mac. [Privacy details](https://santiagotrias.com/veostocks/#privacy).
+- **Alerts need the Mac awake.** VeoStocks checks at each refresh. After sleep it checks at the next refresh, so an alert can be late but it is not lost.
 - **Not financial advice.** The numbers can be late or wrong. Do not trade on them.
 
 ## Develop
 
-One Swift file, no dependencies: everything is in [`stockbar.swift`](stockbar.swift). You need Xcode for `swiftc` and Swift Charts.
+One Swift file, no dependencies: everything is in [`veostocks.swift`](veostocks.swift). You need Xcode for `swiftc` and Swift Charts.
 
 ```bash
-make            # build stockbar.app
+make            # build VeoStocks.app
 make check      # self-checks, with no network
 make check-live # the same, then live data from Yahoo for your tickers and each range
 make install    # open at login, and start it
-make dist       # dist/stockbar.dmg and dist/stockbar-macos.zip, for Apple silicon and Intel
-STOCKBAR_CONFIG=/tmp/test.yaml stockbar.app/Contents/MacOS/stockbar --snapshot out.png 1y   # draw the panel to a PNG
+make dist       # dist/veostocks.dmg and dist/veostocks-macos.zip, for Apple silicon and Intel
+VEOSTOCKS_CONFIG=/tmp/test.yaml VeoStocks.app/Contents/MacOS/VeoStocks --snapshot out.png 1y   # draw the panel to a PNG
 ```
 
 The YAML reader handles only the form shown above. That is on purpose: it keeps the app free of dependencies.
@@ -109,16 +109,16 @@ To install with Terminal (a `curl` download is not blocked):
 
 ```bash
 cd /Applications
-curl -fL https://github.com/strias/stockbar/releases/latest/download/stockbar-macos.zip -o stockbar.zip
-unzip -oq stockbar.zip && rm stockbar.zip
-open stockbar.app
+curl -fL https://github.com/strias/veostocks/releases/latest/download/veostocks-macos.zip -o veostocks.zip
+unzip -oq veostocks.zip && rm veostocks.zip
+open VeoStocks.app
 ```
 
 To report a bug or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Contact
 
-Santiago Trias · [santiagotrias.com/stockbar](https://santiagotrias.com/stockbar/) · stockbar@santiagotrias.com
+Santiago Trias · [santiagotrias.com/veostocks](https://santiagotrias.com/veostocks/) · veostocks@santiagotrias.com
 
 ## License
 

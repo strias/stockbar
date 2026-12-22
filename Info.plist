@@ -3,21 +3,22 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>stockbar</string>
+	<string>VeoStocks</string>
 	<key>CFBundleExecutable</key>
-	<string>stockbar</string>
+	<string>VeoStocks</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<!-- The id keeps the old name: macOS ties the preferences, the notification permission and the login item to it. -->
 	<key>CFBundleIdentifier</key>
 	<string>com.strias.stockbar</string>
 	<key>CFBundleName</key>
-	<string>stockbar</string>
+	<string>VeoStocks</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.5.0</string>
+	<string>1.6.0</string>
 	<key>CFBundleVersion</key>
-	<string>15</string>
+	<string>16</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
