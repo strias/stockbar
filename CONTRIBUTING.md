@@ -10,7 +10,7 @@ Open an [issue](https://github.com/strias/veostocks/issues). Give:
 - What you did, what you expected, and what happened.
 - The ticker symbols, if the problem is with one stock. Remove anything personal from your config before you paste it.
 
-A security problem goes by email to veostocks@santiagotrias.com, not to a public issue.
+A security problem goes by email, not to a public issue: see [SECURITY.md](SECURITY.md).
 
 ## Suggest a feature
 
