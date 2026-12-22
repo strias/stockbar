@@ -14,4 +14,5 @@ A release is all of these steps, not only the GitHub release. Do them in this or
 7. **GitHub release.** `gh release create vX.Y.Z dist/veostocks.dmg dist/veostocks-macos.zip dist/SHA256SUMS`. The notes list what is new, how to install or update, and the SHA-256 of both files.
 8. **Verify the release.** Download the three files from the release and run `shasum -a 256 -c SHA256SUMS`. Both files must say OK.
 9. **Web page.** Update santiagotrias.com/veostocks (its own repo, `site/veostocks/`): the version and size line, the features, the screenshots, and any install or update note. Deploy it, open the live page to check the version, and commit the site repo.
-10. **Local app.** Restart the app from the new build, so the running app is the released version.
+10. **Homebrew.** In `strias/homebrew-tap`, set `version` and the `sha256` of `veostocks.dmg` (from `SHA256SUMS`) in `Casks/veostocks.rb`, and push.
+11. **Local app.** Restart the app from the new build, so the running app is the released version.

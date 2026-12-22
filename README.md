@@ -33,6 +33,12 @@ You need macOS 14 or later, on Apple silicon or Intel.
 4. Allow notifications when macOS asks, if you want alerts.
 5. In the gear menu at the top right of the panel, tick **Open at login**.
 
+Or install it with Homebrew (if Homebrew refuses, run `brew trust strias/tap` first):
+
+```bash
+brew install --cask strias/tap/veostocks
+```
+
 **Coming from stockbar (before 1.6.0)?** Install VeoStocks the same way and open it. It copies your settings, closes stockbar, and offers to move the old app to the Trash. Open at login stays on if it was on.
 
 To remove it: untick **Open at login** in the gear menu, quit it, and delete the app. Your settings are in `~/Library/Application Support/veostocks/`.
