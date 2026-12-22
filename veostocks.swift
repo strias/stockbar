@@ -1063,7 +1063,7 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("stock\(Text("bar").foregroundColor(upColor))").font(.headline)  // as on the web page
+                Text("Veo\(Text("Stocks").foregroundColor(upColor))").font(.headline)  // as on the web page
                 if let v = store.update {
                     Button("Get version \(v)") { NSWorkspace.shared.open(releasesPage) }.buttonStyle(.plain)
                         .font(.caption2.weight(.semibold)).foregroundStyle(upColor).padding(.leading, 6)

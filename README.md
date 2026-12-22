@@ -2,13 +2,15 @@
 
 # VeoStocks
 
-Your stocks in the menu bar of your Mac: prices, charts, your own buy and sell lines, and alerts. Free, with no account.
+Your stocks at a glance, in the menu bar of your Mac: prices, charts, your own buy and sell lines, and alerts. Free, with no account.
 
 **[Download VeoStocks for macOS](https://github.com/strias/veostocks/releases/latest/download/veostocks.dmg)** · macOS 14 or later · [santiagotrias.com/veostocks](https://santiagotrias.com/veostocks/)
 
+VeoStocks was named **stockbar** before version 1.6.0. It is the same app: [how to update](#install).
+
 ☕ VeoStocks is free. If it helps you, [buy me a coffee on Ko-fi](https://ko-fi.com/santiagotrias) (no account needed) or [sponsor it on GitHub](https://github.com/sponsors/strias).
 
-<p align="center"><img src="docs/screenshot.png" width="380" alt="The VeoStocks panel with a one-year chart open"></p>
+<p align="center"><img src="docs/screenshot.png" width="380" alt="The VeoStocks panel with the chart of the day open"></p>
 
 - The menu bar shows your first ticker and its change today.
 - Click it for a panel with every ticker, a small chart of its day (the dashed line is the close before), its price and up to three change columns (1D, 1M and 6M by default; set them with `columns:`).
@@ -30,6 +32,8 @@ You need macOS 14 or later, on Apple silicon or Intel.
 3. Open VeoStocks from Applications. It shows in the menu bar, not in the Dock.
 4. Allow notifications when macOS asks, if you want alerts.
 5. In the gear menu at the top right of the panel, tick **Open at login**.
+
+**Coming from stockbar (before 1.6.0)?** Install VeoStocks the same way and open it. It copies your settings, closes stockbar, and offers to move the old app to the Trash. Open at login stays on if it was on.
 
 To remove it: untick **Open at login** in the gear menu, quit it, and delete the app. Your settings are in `~/Library/Application Support/veostocks/`.
 
