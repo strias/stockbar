@@ -84,7 +84,7 @@ menu_bar: ticker
 - **Old numbers.** If Yahoo does not answer for a ticker, its row keeps the last numbers. After two missed refreshes the row goes dim, and so does the menu bar title when it is the first ticker.
 - **Many tickers.** When the list is higher than the screen, the rows scroll.
 - **Data source.** Prices and dividends come from the public chart endpoint of Yahoo Finance. It is not an official API and it can change or stop. This project is not affiliated with Yahoo.
-- **Privacy.** The app sends only ticker symbols to Yahoo. One time a day it asks GitHub for the number of the latest version; it sends nothing about you. It collects nothing. Your holdings, lines, events and alerts stay in your config file.
+- **Privacy.** The app sends Yahoo your ticker symbols and the text you type in the ticker search, and nothing else. One time a day it asks GitHub for the number of the latest version; it sends nothing about you. It collects nothing. Your holdings, lines, events and alerts stay on your Mac. [Privacy details](https://santiagotrias.com/stockbar/#privacy).
 - **Alerts need the Mac awake.** stockbar checks at each refresh. After sleep it checks at the next refresh, so an alert can be late but it is not lost.
 - **Not financial advice.** The numbers can be late or wrong. Do not trade on them.
 
