@@ -92,7 +92,8 @@ func quoteRange(_ cols: [String]) -> String {
     ["1mo", "1mo", "3mo", "6mo", "1y", "1y", "2y"][cols.compactMap { columnLabels.firstIndex(of: $0) }.max() ?? 0]
 }
 
-func parse(_ data: Data) -> Quote? {
+// `today` = the 5-minute quote of the same ticker. Its base is the official close before, and it fills a hole in the daily closes.
+func parse(_ data: Data, today: Quote? = nil) -> Quote? {
     guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let chart = root["chart"] as? [String: Any],
           let r = (chart["result"] as? [[String: Any]])?.first,
@@ -102,10 +103,17 @@ func parse(_ data: Data) -> Quote? {
           let ind = r["indicators"] as? [String: Any],
           let q = (ind["quote"] as? [[String: Any]])?.first,
           let raw = q["close"] as? [Any] else { return nil }
+    let zone = TimeZone(identifier: meta["exchangeTimezoneName"] as? String ?? "") ?? .current
     // Pair each time with its close before the null closes go, or the times shift.
     var pts: [Point] = []
+    var hole: Date?  // the bar just before the last point, when it has no close
     for (t, c) in zip((r["timestamp"] as? [Any]) ?? [], raw) {
-        if let t = t as? Double, let c = c as? Double { pts.append(Point(t: Date(timeIntervalSince1970: t), p: c)) }
+        guard let t = (t as? Double).map({ Date(timeIntervalSince1970: $0) }) else { continue }
+        if let c = c as? Double {
+            // On 2026-12-23 Yahoo had no close of the day before, for all US stocks: "today" was then a change of two days.
+            if let h = hole, let today, let s = today.session, cal(zone).isDate(s.lowerBound, inSameDayAs: t) { pts.append(Point(t: h, p: today.base)) }
+            pts.append(Point(t: t, p: c)); hole = nil
+        } else { hole = t }
     }
     var marks: [Marker] = []
     let ev = r["events"] as? [String: Any]
@@ -121,29 +129,43 @@ func parse(_ data: Data) -> Quote? {
     }
     let tp = meta["currentTradingPeriod"] as? [String: [String: Any]]
     let at = { (k: String, e: String) in (tp?[k]?[e] as? Double).map { Date(timeIntervalSince1970: $0) } }
-    let closes = raw.compactMap { $0 as? Double }
-    let prev = closes.count >= 2 ? closes[closes.count - 2] : base
+    // The last close is the current price, or it is the close before when the bar of today is empty (Tokyo, funds).
+    let traded = (meta["regularMarketTime"] as? Double).map { Date(timeIntervalSince1970: $0) }
+    let current = pts.last.map { l in abs(l.p / price - 1) < 1e-4 || traded.map { cal(zone).isDate(l.t, inSameDayAs: $0) } ?? true } ?? true
+    let prev = current ? (pts.count >= 2 ? pts[pts.count - 2].p : base) : pts.last!.p
     return Quote(name: (meta["shortName"] as? String) ?? "", price: price, base: base,
                  day: (price / prev - 1) * 100, change: (price / base - 1) * 100, points: pts, markers: marks,
-                 zone: TimeZone(identifier: meta["exchangeTimezoneName"] as? String ?? "") ?? .current,
+                 zone: zone,
                  currency: meta["currency"] as? String ?? "", pre: at("pre", "start"),
                  session: at("regular", "start").flatMap { a in at("regular", "end").flatMap { a < $0 ? a..<$0 : nil } })
 }
+
+// Yahoo answers 429 when it gets too many calls. The app then stops its own refreshes: 1 minute, 2, 4 ... to 1 hour.
+struct Backoff {
+    var until = Date.distantPast, wait = 0.0
+    mutating func answer(_ status: Int, _ now: Date = Date()) {
+        guard now >= until else { return }  // the other answers of the same burst count once
+        if status == 429 { wait = min(max(60, wait * 2), 3600); until = now.addingTimeInterval(wait) } else if status == 200 { wait = 0 }
+    }
+}
+var yahoo = Backoff()  // main thread only
 
 func get(_ url: URL, done: @escaping (Data?) -> Void) {
     var req = URLRequest(url: url, timeoutInterval: 15)
     req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")  // Yahoo refuses the default agent
     URLSession.shared.dataTask(with: req) { data, resp, _ in
-        done((resp as? HTTPURLResponse)?.statusCode == 200 ? data : nil)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if url.host == "query1.finance.yahoo.com" { DispatchQueue.main.async { yahoo.answer(status) } }
+        done(status == 200 ? data : nil)
     }.resume()
 }
 
-func fetch(_ symbol: String, _ range: String, _ interval: String, done: @escaping (Quote?) -> Void) {
+func fetch(_ symbol: String, _ range: String, _ interval: String, today: Quote? = nil, done: @escaping (Quote?) -> Void) {
     let s = symbol.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? symbol
     // 5-minute bars (the 1D chart and the mini chart) include pre-market and after-hours trading.
     let pp = interval == "5m" ? "&includePrePost=true" : ""
     let u = URL(string: "https://query1.finance.yahoo.com/v8/finance/chart/\(s)?range=\(range)&interval=\(interval)&events=div,split\(pp)")!
-    get(u) { done($0.flatMap(parse)) }
+    get(u) { done($0.flatMap { parse($0, today: interval == "1d" ? today : nil) }) }
 }
 
 // Ticker search for the Settings window: the Yahoo search endpoint, no key needed (2026-12-19).
@@ -167,6 +189,28 @@ func search(_ q: String, done: @escaping ([Found]) -> Void) {
     get(searchURL(q)) { done($0.map(parseSearch) ?? []) }
 }
 
+// The latest headlines about a ticker, from the same search endpoint. It has none for crypto and mutual funds.
+struct News { let title, publisher: String; let link: URL; let t: Date }
+
+func parseNews(_ data: Data) -> [News] {
+    let news = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["news"] as? [[String: Any]] ?? []
+    return news.compactMap { n in
+        guard let title = n["title"] as? String, let t = n["providerPublishTime"] as? Double,
+              let link = (n["link"] as? String).flatMap(URL.init), link.scheme == "https" else { return nil }  // the app opens it: web pages only
+        return News(title: title, publisher: n["publisher"] as? String ?? "", link: link, t: Date(timeIntervalSince1970: t))
+    }
+}
+
+func fetchNews(_ symbol: String, done: @escaping ([News]?) -> Void) {
+    let s = symbol.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? symbol
+    get(URL(string: "https://query1.finance.yahoo.com/v1/finance/search?q=\(s)&quotesCount=0&newsCount=3")!) { done($0.map(parseNews)) }
+}
+
+func ago(_ t: Date, _ now: Date = Date()) -> String {
+    let m = max(0, Int(now.timeIntervalSince(t) / 60))
+    return m < 60 ? "\(m)m" : m < 1440 ? "\(m / 60)h" : "\(m / 1440)d"
+}
+
 func wait<T>(_ start: (@escaping (T?) -> Void) -> Void) -> T? {
     let sem = DispatchSemaphore(value: 0)
     var out: T?
@@ -185,7 +229,8 @@ let dayFormat: DateFormatter = {
 
 // MARK: configuration
 
-struct Line { var price: Double; var label: String; var color = "yellow" }
+// alert = notify when the price crosses the line, up or down. In the file: "- 150 sell above (red) (alert)".
+struct Line { var price: Double; var label: String; var color = "yellow"; var alert = false }
 
 // The colors a price line can have. In the file the color ends the label: "- 150 sell above (red)".
 let lineColorNames = ["yellow", "red", "green", "blue", "purple"]
@@ -204,18 +249,20 @@ func num(_ x: Double) -> String { x == x.rounded() && abs(x) < 1e15 ? String(Int
 
 enum Rule {
     case above(Double), below(Double), move(Double)
+    case cross(Double)  // from a line with "(alert)", not from the "alerts:" list
     var text: String {
         switch self {
         case .above(let x): return "above \(num(x))"
         case .below(let x): return "below \(num(x))"
         case .move(let x): return "move \(num(x))%"
+        case .cross(let x): return "cross \(num(x))"
         }
     }
 }
 
 extension Rule {
-    var kind: String { switch self { case .above: "above"; case .below: "below"; case .move: "move" } }
-    var value: Double { switch self { case .above(let x), .below(let x), .move(let x): x } }
+    var kind: String { switch self { case .above: "above"; case .below: "below"; case .move: "move"; case .cross: "cross" } }
+    var value: Double { switch self { case .above(let x), .below(let x), .move(let x), .cross(let x): x } }
     init(_ kind: String, _ x: Double) { self = kind == "below" ? .below(x) : kind == "move" ? .move(x) : .above(x) }
 }
 
@@ -227,6 +274,7 @@ struct Ticker {
     var lines: [Line] = []
     var events: [Marker] = []
     var alerts: [Rule] = []
+    var rules: [Rule] { alerts + lines.filter(\.alert).map { .cross($0.price) } }  // all that can notify
 }
 
 struct Config {
@@ -234,7 +282,8 @@ struct Config {
     var refresh = 300.0
     var range = "1mo"
     var columns = ["1D", "1M", "6M"]
-    var menuBar = "ticker"  // or "holdings": the gain today of your holdings
+    var menuBar = "ticker"  // the first ticker; or "holdings", the gain today of your holdings; or a symbol of the list
+    var news = true         // headlines under an open chart
     var error: String?
 }
 
@@ -272,6 +321,7 @@ func isTicker(_ v: String) -> Bool {
 // lines/events/alerts lists under a ticker); change to a real YAML library when it needs more.
 func parseConfig(_ text: String) -> Config {
     var c = Config()
+    var pinLine = 0  // where "menu_bar: NVDA" is: the list can come after it
     var inTickers = false, itemIndent = -1, sub = "", cur = -1  // cur = the ticker that gets the sub-items
     for (n, full) in text.components(separatedBy: .newlines).enumerated() {
         let raw = full.components(separatedBy: "#").first ?? ""
@@ -302,12 +352,10 @@ func parseConfig(_ text: String) -> Config {
             case "lines":
                 guard let p = Double(parts[0].replacingOccurrences(of: "$", with: "").replacingOccurrences(of: ",", with: "")), p > 0
                 else { return fail("a line needs a price first, like \"- 150 cost basis\"") }
-                var label = rest, color = "yellow"
-                if let (r, w) = endColor(rest) {
-                    color = w
-                    label = rest[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
-                }
-                c.tickers[i].lines.append(Line(price: p, label: label, color: color))
+                var label = rest, color = "yellow", alert = false
+                if let (r, _) = endColor(label, ["alert"]) { alert = true; label = label[..<r.lowerBound].trimmingCharacters(in: .whitespaces) }
+                if let (r, w) = endColor(label) { color = w; label = label[..<r.lowerBound].trimmingCharacters(in: .whitespaces) }
+                c.tickers[i].lines.append(Line(price: p, label: label, color: color, alert: alert))
             case "events":
                 guard let d = dayFormat.date(from: parts[0]) else { return fail("an event needs a date first, like \"- 2025-09-15 RSU vest\"") }
                 var label = rest, color = eventColorNames[0]
@@ -354,21 +402,27 @@ func parseConfig(_ text: String) -> Config {
             else { return fail("columns is 1 to 3 of \(columnLabels.joined(separator: ", ")), like \"columns: 1D, 1M, 6M\"") }
             c.columns = cols
         case "menu_bar":
-            guard ["ticker", "holdings"].contains(value) else { return fail("menu_bar is \"ticker\" or \"holdings\"") }
-            c.menuBar = value
+            c.menuBar = ["ticker", "holdings"].contains(value) ? value : value.uppercased()
+            pinLine = n + 1
+        case "news":
+            guard ["on", "off"].contains(value.lowercased()) else { return fail("news is \"on\" or \"off\"") }
+            c.news = value.lowercased() == "on"
         case "default_range":
             guard ranges.contains(where: { $0.code == value }) else { return fail("default_range \"\(value)\" is not known") }
             c.range = value
         default: return fail("the key \"\(key)\" is not known")
         }
     }
+    if !["ticker", "holdings"].contains(c.menuBar), !c.tickers.contains(where: { $0.symbol == c.menuBar }) {
+        c.error = "config.yaml line \(pinLine): menu_bar is \"ticker\", \"holdings\" or a ticker of your list"
+    }
     return c
 }
 
 // The color at the end of a line in the file. Yellow is the default, so it is written only when the
-// label itself ends like a color, "sell (red)": else the reader takes that word as the color.
+// label itself ends like a color, "sell (red)", or "(alert)": else the reader takes that word as the color.
 func colorTail(_ label: String, _ color: String, _ names: [String]) -> String {
-    color != names[0] || endColor(label, names) != nil ? " (\(color))" : ""
+    color != names[0] || endColor(label, names + ["alert"]) != nil ? " (\(color))" : ""
 }
 
 // The inverse of parseConfig: the Settings window writes the whole file with it.
@@ -383,7 +437,6 @@ func configText(_ c: Config) -> String {
     # VeoStocks configuration. Change it in Settings (the gear menu) or here by hand.
     # Settings writes the whole file again, so comments you add here go.
     # Use Yahoo Finance symbols: AAPL, VOO, BTC-USD, ^GSPC, EURUSD=X ...
-    # The first ticker shows in the menu bar.
     tickers:
 
     """
@@ -391,7 +444,7 @@ func configText(_ c: Config) -> String {
         if t.holdings.isEmpty && t.lines.isEmpty && t.events.isEmpty && t.alerts.isEmpty { o += "  - \(t.symbol)\n"; continue }
         o += "  - \(t.symbol):\n"
         if !t.holdings.isEmpty { o += "      holdings:\n" + t.holdings.map { item("\(num($0.shares)) at \(num($0.cost))", "") }.joined() }
-        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), String($0.label.prefix(200)) + colorTail($0.label, $0.color, lineColorNames)) }.joined() }
+        if !t.lines.isEmpty { o += "      lines:\n" + t.lines.map { item(num($0.price), String($0.label.prefix(200)) + colorTail($0.label, $0.color, lineColorNames) + ($0.alert ? " (alert)" : "")) }.joined() }
         if !t.events.isEmpty { o += "      events:\n" + t.events.map { item(dayFormat.string(from: $0.t), String($0.label.prefix(200)) + colorTail($0.label, $0.color, eventColorNames)) }.joined() }
         if !t.alerts.isEmpty { o += "      alerts:\n" + t.alerts.map { item($0.text, "") }.joined() }
     }
@@ -406,14 +459,17 @@ func configText(_ c: Config) -> String {
     # Range of the chart when you open a ticker: 1d, 5d, 1mo, 6mo, ytd, 1y or 5y.
     default_range: \(c.range)
 
-    # The menu bar shows: ticker (the first ticker and its change today) or holdings (the gain today of your holdings).
+    # The menu bar shows: ticker (the first ticker and its change today), a ticker of your list like NVDA, or holdings (the gain today of your holdings).
     menu_bar: \(c.menuBar)
+
+    # Three headlines under an open chart: on or off.
+    news: \(c.news ? "on" : "off")
 
     """
 }
 
 let exampleConfig = """
-# VeoStocks configuration. The app reads this file again at each refresh.
+# VeoStocks configuration. The app reads this file again when you save it.
 # Use Yahoo Finance symbols: AAPL, VOO, BTC-USD, ^GSPC, EURUSD=X ...
 # The first ticker shows in the menu bar.
 tickers:
@@ -440,8 +496,11 @@ columns: 1D, 1M, 6M
 # Range of the chart when you open a ticker: 1d, 5d, 1mo, 6mo, ytd, 1y or 5y.
 default_range: 1mo
 
-# The menu bar shows: ticker (the first ticker and its change today) or holdings (the gain today of your holdings).
+# The menu bar shows: ticker (the first ticker and its change today), a ticker of your list like NVDA, or holdings (the gain today of your holdings).
 menu_bar: ticker
+
+# Three headlines under an open chart: on or off.
+news: on
 
 """
 
@@ -470,6 +529,11 @@ func loadConfig() -> Config {
     return readConfig(configFile)
 }
 
+// Of the file itself, also when config.yaml is a link into a dotfiles folder.
+func configDate() -> Date? {
+    (try? FileManager.default.attributesOfItem(atPath: configFile.resolvingSymlinksInPath().path))?[.modificationDate] as? Date
+}
+
 func readConfig(_ file: URL) -> Config {
     guard let text = try? String(contentsOf: file, encoding: .utf8) else { return Config(error: "cannot read \(file.path)") }
     return parseConfig(text)
@@ -485,6 +549,9 @@ func alertCheck(_ r: Rule, price: Double, day: Double, today: String, state: Str
         let now: Bool
         if case .above = r { now = price >= x } else { now = price <= x }
         return (now && state == "0", now ? "1" : "0")  // a cross only: a new rule that is already true does not notify
+    case .cross(let x):
+        let now = price >= x ? "1" : "0"
+        return (state != nil && state != now, now)
     case .move(let x):
         return abs(day) >= x && state != today ? (true, today) : (false, state)
     }
@@ -495,7 +562,7 @@ func tradingDay(_ q: Quote) -> String { stamp(q.points.last?.t ?? Date(), "yyyy-
 
 // Only the states of the rules in the config: a rule removed and added again starts with no state.
 func keptStates(_ states: [String: String], _ tickers: [Ticker]) -> [String: String] {
-    let keep = Set(tickers.flatMap { t in t.alerts.map { "\(t.symbol) \($0.text)" } })
+    let keep = Set(tickers.flatMap { t in t.rules.map { "\(t.symbol) \($0.text)" } })
     return states.filter { keep.contains($0.key) }
 }
 
@@ -503,6 +570,7 @@ func alertTitle(_ symbol: String, _ r: Rule, _ q: Quote) -> String {
     switch r {
     case .above(let x): return "\(symbol) is above \(num(x))"  // not %g: it writes 1e+06
     case .below(let x): return "\(symbol) is below \(num(x))"
+    case .cross(let x): return "\(symbol) crossed \(q.price >= x ? "above" : "below") \(num(x))"
     case .move: return String(format: "%@ moved %+.1f%% today", symbol, q.day)
     }
 }
@@ -521,6 +589,7 @@ final class Store: ObservableObject {
     @Published var quotes: [String: Quote] = [:]  // daily closes, long enough for every column
     @Published var charts: [String: Quote] = [:]  // key "symbol|range"
     @Published var sparks: [String: Quote] = [:]  // the 1D chart of each row (5-minute points)
+    @Published var news: [String: (t: Date, items: [News])] = [:]
     @Published var failed: Set<String> = []       // chart keys with no answer and no older chart
     @Published var expanded: String?
     @Published var range = ""
@@ -539,12 +608,13 @@ final class Store: ObservableObject {
     func ticker(_ s: String) -> Ticker? { config.tickers.first { $0.symbol == s } }
     func stale(_ s: String) -> Bool { isStale(times[s], Date(), config.refresh) }
     var totals: [(currency: String, sum: Position)] { holdingTotals(config.tickers, quotes) }
-    // The menu bar title: the first ticker, or the gain today of your holdings (of the first currency).
+    var barSymbol: String? { symbols.contains(config.menuBar) ? config.menuBar : symbols.first }
+    // The menu bar title: the first ticker, the ticker you picked, or the gain today of your holdings (of the first currency).
     var title: String? {
         if config.menuBar == "holdings", let t = totals.first?.sum {
             return hideAmounts ? pct(t.today / max(t.value - t.today, 0.01) * 100) : signed(t.today, cents: false)
         }
-        guard let s = symbols.first, let q = quotes[s] else { return nil }
+        guard let s = barSymbol, let q = quotes[s] else { return nil }
         return String(format: "%@ %+.1f%%", s, q.day)
     }
     var mixed: Bool { Set(symbols.compactMap { quotes[$0]?.currency }).count > 1 }  // prices in more than one currency
@@ -562,34 +632,61 @@ final class Store: ObservableObject {
         }
     }
 
+    var seen: Date?  // the date of the config file that the app has read
+
     func refresh() {
-        let c = loadConfig()
+        seen = configDate()  // before the read: a save in between then counts as a change
+        apply(loadConfig())
+        if range.isEmpty { range = config.range }
+        checkUpdate()
+        loadQuotes(symbols)
+        if Date() >= yahoo.until { loadChart() }
+    }
+
+    // After a save by hand or in Settings: the marks, alerts and columns change at once. It asks Yahoo only for what is new.
+    func configChanged() -> Bool {
+        // No file: an editor can remove it for a moment while it saves. loadConfig would put the example there.
+        guard let d = configDate(), d != seen else { return false }
+        seen = d
+        let old = (quotes: quoteRange(config.columns), chart: config.range, news: config.news)
+        apply(readConfig(configFile))
+        loadQuotes(quoteRange(config.columns) == old.quotes ? symbols.filter { quotes[$0] == nil } : symbols)
+        if config.range != old.chart { range = config.range }
+        if config.range != old.chart || config.news != old.news { loadChart() }
+        for t in symbols { if let q = quotes[t] { checkAlerts(t, q) } }  // a new alert learns now on which side the price is
+        if let s = title { onTitle(s) }
+        return true
+    }
+
+    func apply(_ c: Config) {
         // On a config error, keep the last good list: an edit in progress must not empty the panel.
         if c.error != nil && !config.tickers.isEmpty { config.error = c.error } else { config = c }
         if c.error == nil {
             let states = UserDefaults.standard.dictionary(forKey: "alerts") as? [String: String] ?? [:]
             UserDefaults.standard.set(keptStates(states, config.tickers), forKey: "alerts")
         }
-        if range.isEmpty { range = config.range }
-        checkUpdate()
-        loadQuotes()
-        loadChart()
     }
 
-    func loadQuotes() {
-        let r = quoteRange(config.columns)
-        for t in symbols {
-            fetch(t, r, "1d") { q in
-                DispatchQueue.main.async {
-                    guard let q else { return }  // keeps the last good numbers
-                    self.quotes[t] = q
-                    self.updated = Date()
-                    self.times[t] = Date()
-                    if let s = self.title { self.onTitle(s) }
-                    self.checkAlerts(t, q)
+    // Two calls for each ticker, one after the other, and 0.2 s between tickers (less when the list is long): not one burst.
+    func loadQuotes(_ list: [String]) {
+        let r = quoteRange(config.columns), step = min(0.2, 10 / Double(max(1, list.count)))
+        for (i, t) in list.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + step * Double(i)) {
+                guard Date() >= yahoo.until else { return }
+                fetch(t, "1d", "5m") { spark in
+                    fetch(t, r, "1d", today: spark) { q in
+                        DispatchQueue.main.async {
+                            if let spark { self.sparks[t] = spark }
+                            guard let q else { return }  // keeps the last good numbers
+                            self.quotes[t] = q
+                            self.updated = Date()
+                            self.times[t] = Date()
+                            if let s = self.title { self.onTitle(s) }
+                            self.checkAlerts(t, q)
+                        }
+                    }
                 }
             }
-            fetch(t, "1d", "5m") { q in DispatchQueue.main.async { if let q { self.sparks[t] = q } } }
         }
     }
 
@@ -598,12 +695,15 @@ final class Store: ObservableObject {
         UserDefaults.standard.set(Array(hidden), forKey: "hidden")
     }
 
-    // Always asks again: a kept chart shows at once, and the new one replaces it.
+    // Always asks again: a kept chart shows at once, and the new one replaces it. The news stay for 10 minutes.
     func loadChart() {
         guard let t = expanded, let r = ranges.first(where: { $0.code == range }) else { return }
+        if config.news, news[t].map({ Date().timeIntervalSince($0.t) > 600 }) ?? true {
+            fetchNews(t) { n in DispatchQueue.main.async { if let n { self.news[t] = (Date(), n) } } }
+        }
         let key = "\(t)|\(r.code)"
         failed.remove(key)
-        fetch(t, r.code, r.interval) { q in
+        fetch(t, r.code, r.interval, today: sparks[t]) { q in
             DispatchQueue.main.async {
                 if let q { self.charts[key] = q } else if self.charts[key] == nil { self.failed.insert(key) }
             }
@@ -611,7 +711,7 @@ final class Store: ObservableObject {
     }
 
     func checkAlerts(_ t: String, _ q: Quote) {
-        guard let rules = ticker(t)?.alerts, !rules.isEmpty else { return }
+        guard let rules = ticker(t)?.rules, !rules.isEmpty else { return }
         var states = UserDefaults.standard.dictionary(forKey: "alerts") as? [String: String] ?? [:]
         let today = tradingDay(q)
         for r in rules {
@@ -951,7 +1051,7 @@ struct RowView: View {
                             Text(symbol).font(.system(size: 14, weight: .bold))
                             if store.mixed, let c = q?.currency { Text(c).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary) }
                             if let pos, !hide { Text("\(num(pos.shares)) shares").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1) }  // not after the name: a long name cuts it
-                            if !(tk?.alerts.isEmpty ?? true) { Image(systemName: "bell.fill").font(.system(size: 8)).foregroundStyle(.secondary) }
+                            if !(tk?.rules.isEmpty ?? true) { Image(systemName: "bell.fill").font(.system(size: 8)).foregroundStyle(.secondary) }
                         }
                         Text(q?.name ?? "…").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -1021,6 +1121,21 @@ struct RowView: View {
                 let dividends = c.map { c in c.markers.contains { markerIndex($0.t, c.points, c.zone) != nil } } ?? false
                 let mine = !(tk?.lines.isEmpty ?? true) || !(tk?.events.isEmpty ?? true) || pos != nil
                 if dividends || mine { LayerChips(store: store, dividends: dividends, mine: mine) }
+                if store.config.news, let news = store.news[symbol]?.items, !news.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(news.indices, id: \.self) { k in
+                            Button { NSWorkspace.shared.open(news[k].link) } label: {
+                                HStack(spacing: 8) {
+                                    Text(news[k].title).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    Text("\(news[k].publisher) · \(ago(news[k].t))").foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                                }
+                                .font(.system(size: 11)).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help(news[k].title)
+                        }
+                    }
+                }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
@@ -1227,6 +1342,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
         tick()
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkConfig() }.tolerance = 1
         // For a visual check: "--panel" opens the panel, "--panel AAPL" also opens the chart of a ticker.
         if let i = args.firstIndex(of: "--panel") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
@@ -1239,7 +1355,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     // An alert shows a bell in the menu bar until the panel opens.
     func showTitle() {
         item.button?.title = title
-        item.button?.appearsDisabled = store.symbols.first.map(store.stale) ?? false
+        item.button?.appearsDisabled = store.barSymbol.map(store.stale) ?? false
         item.button?.image = alerting ? NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "Alert") : nil
         item.button?.contentTintColor = alerting ? .systemOrange : nil
     }
@@ -1265,10 +1381,18 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         done()
     }
 
-    // One-shot timer: a change of refresh_seconds in the file applies at the next refresh.
     func tick() {
         store.refresh()
         showTitle()
+        schedule()
+    }
+
+    // shortcut: looks at the date of the file every 2 s, which sees each way an editor saves; a file system event source if it ever costs energy.
+    func checkConfig() {
+        if store.configChanged() { showTitle(); schedule() }
+    }
+
+    func schedule() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: max(30, store.config.refresh), repeats: false) { [weak self] _ in self?.tick() }
     }
@@ -1382,7 +1506,7 @@ struct TickersTab: View {
                 .padding(.horizontal, 8).padding(.vertical, 6)
                 .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
                 .padding([.horizontal, .top], 10)
-                Text("Drag \(Image(systemName: "line.3.horizontal")) to reorder. The first is in the menu bar.")
+                Text("Drag \(Image(systemName: "line.3.horizontal")) to reorder.\(m.config.menuBar == "ticker" ? " The first is in the menu bar." : "")")
                     .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 6)
                 if !found.isEmpty {
@@ -1413,7 +1537,7 @@ struct TickersTab: View {
                                 Spacer(minLength: 4)
                                 countBadge("ruler", t.lines.count)
                                 countBadge("calendar", t.events.count)
-                                countBadge("bell", t.alerts.count)
+                                countBadge("bell", t.rules.count)
                                 Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).help("Drag to reorder")
                             }
                             .padding(.vertical, 3)
@@ -1470,11 +1594,14 @@ struct TickersTab: View {
     func remove(_ sym: String? = nil) {
         guard let v = sym ?? selected else { return }
         if selected == v { selected = nil }
-        DispatchQueue.main.async { m.config.tickers.removeAll { $0.symbol == v } }  // after the detail of it is gone
+        DispatchQueue.main.async {  // after the detail of it is gone
+            if m.config.menuBar == v { m.config.menuBar = "ticker" }
+            m.config.tickers.removeAll { $0.symbol == v }
+        }
     }
 }
 
-// The alert of a price line: an "above" or "below" rule at the same price.
+// Before 1.7.0 the bell of a price line was an "above" or "below" rule at the same price: it still counts as the bell.
 func lineAlert(_ alerts: [Rule], _ price: Double) -> Int? { alerts.firstIndex { $0.kind != "move" && $0.value == price } }
 
 struct TickerDetail: View {
@@ -1532,7 +1659,7 @@ struct TickerDetail: View {
                         HStack {
                             let ln = at(\.lines, i, Line(price: 1, label: ""))
                             colorMenu(ln.color, lineColorNames)
-                            let v = ln.wrappedValue.price, bell = lineAlert(t.alerts, v)
+                            let v = ln.wrappedValue.price, bell = lineAlert(t.alerts, v), on = ln.wrappedValue.alert || bell != nil
                             // A new price moves the alert of the line with it.
                             TextField("Price", value: Binding(get: { ln.wrappedValue.price }, set: { new in
                                 if let k = lineAlert(t.alerts, ln.wrappedValue.price) { t.alerts[k] = Rule(t.alerts[k].kind, new) }
@@ -1540,15 +1667,16 @@ struct TickerDetail: View {
                             }), format: .number).frame(width: 90)
                             TextField("Label", text: limited(at(\.lines, i, Line(price: 1, label: "")).label), prompt: Text("Label, like buy below (30 characters)"))
                             Button {
-                                if let k = bell { t.alerts.remove(at: k) } else { t.alerts.append(v > (price ?? 0) ? .above(v) : .below(v)) }
-                            } label: { Image(systemName: bell != nil ? "bell.fill" : "bell").foregroundStyle(bell != nil ? .orange : .secondary) }
-                                .buttonStyle(.borderless).help(bell != nil ? "Remove the alert at this price" : "Notify when the price crosses this line")
+                                if let k = bell { t.alerts.remove(at: k) }
+                                ln.wrappedValue.alert = !on
+                            } label: { Image(systemName: on ? "bell.fill" : "bell").foregroundStyle(on ? .orange : .secondary) }
+                                .buttonStyle(.borderless).help(on ? "Remove the alert at this price" : "Notify when the price crosses this line")
                             minus { t.lines.remove(at: i) }
                         }
                         .labelsHidden()
                     }
                     Button { t.lines.append(Line(price: 100, label: "")) } label: { Label("Add a price line", systemImage: "plus") }.buttonStyle(.borderless)
-                } header: { sectionTitle("Price lines", "A dashed line on the chart at this price. The bell adds an alert at the same price.") }
+                } header: { sectionTitle("Price lines", "A dashed line on the chart at this price. The bell notifies you when the price crosses the line, up or down.") }
                 Section {
                     ForEach(Array(t.events.indices), id: \.self) { i in
                         let e = at(\.events, i, Marker(t: Date(), label: "", kind: .event))
@@ -1614,12 +1742,15 @@ struct GeneralTab: View {
             Section {
                 Picker("Menu bar shows", selection: $m.config.menuBar) {
                     Text("The first ticker").tag("ticker"); Text("The gain today of your holdings").tag("holdings")
+                    Divider()
+                    ForEach(m.config.tickers, id: \.symbol) { Text($0.symbol).tag($0.symbol) }
                 }
             } header: { Text("Menu bar") }
             Section {
                 Picker("Default chart range", selection: $m.config.range) {
                     ForEach(ranges, id: \.code) { Text($0.label).tag($0.code) }
                 }
+                Toggle("Show news under an open chart", isOn: $m.config.news)
             } header: { Text("Chart") } footer: { Text("A chart opens with this range. In the panel you can change the range of an open chart.").font(.caption).foregroundStyle(.secondary) }
             Section {
                 Stepper(value: $m.config.refresh, in: 30...3600, step: 30) {
@@ -1637,7 +1768,7 @@ var settingsWindow: NSWindow?
 func showSettings(_ store: Store) {
     if settingsWindow == nil {
         let m = SettingsModel()
-        m.onSaved = { store.refresh() }
+        m.onSaved = { (NSApp.delegate as? App)?.checkConfig() }
         let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(m: m, store: store)))
         w.title = "VeoStocks Settings"
         w.styleMask = [.titled, .closable, .miniaturizable]
@@ -1900,6 +2031,65 @@ if args.contains("--check") {
     let ht = holdingTotals(hc.tickers, ["A": hq(330, 10, "USD"), "B": hq(100, 0, "JPY"), "C": hq(5, 0, "USD")])
     precondition(ht.map(\.currency) == ["USD", "JPY"] && ht[0].sum.value == 16_500 && ht[0].sum.cost == 40 * 210 + 10 * 1295.5 && ht[1].sum.value == 200 && ht[1].sum.gain == 200, "totals for each currency")
     precondition(holdingTotals(hc.tickers, [:]).isEmpty, "no quote yet: no total")
+    // A price line with its own alert: up or down, and a label that ends with "(alert)" stays a label.
+    let la = parseConfig("tickers:\n- A:\n    lines:\n      - 350 sell above (red) (alert)\n      - 90 (alert)\n      - 5 my alert\n    alerts:\n      - move 5%\n")
+    precondition(la.error == nil && la.tickers[0].lines.map(\.alert) == [true, true, false] && la.tickers[0].lines.map(\.label) == ["sell above", "", "my alert"] && la.tickers[0].lines[0].color == "red", "line alerts read")
+    precondition(la.tickers[0].rules.map(\.text) == ["move 5%", "cross 350", "cross 90"] && configText(la).contains("- 350 sell above (red) (alert)\n") && configText(parseConfig(configText(la))) == configText(la), "line alerts written")
+    var odd = Config(); odd.tickers = [Ticker(symbol: "A", lines: [Line(price: 1, label: "x (alert)"), Line(price: 2, label: "y (red)", alert: true)])]
+    let odd2 = parseConfig(configText(odd)).tickers[0].lines
+    precondition(odd2.map(\.label) == ["x (alert)", "y (red)"] && odd2.map(\.alert) == [false, true] && odd2.map(\.color) == ["yellow", "yellow"], "a label that ends with (alert)")
+    precondition(keptStates(["A cross 350": "1", "A cross 5": "1"], la.tickers) == ["A cross 350": "1"], "states of line alerts")
+    let cross = { (price: Double, state: String?) in alertCheck(.cross(100), price: price, day: 0, today: "d", state: state) }
+    precondition(!cross(120, nil).fire && cross(120, nil).state == "1" && !cross(110, "1").fire && cross(99, "1").fire && cross(99, "1").state == "0" && cross(100, "0").fire, "a line notifies on both ways")
+    precondition(alertTitle("A", .cross(100), hq(99, 0, "")) == "A crossed below 100" && alertTitle("A", .cross(100), hq(100, 0, "")) == "A crossed above 100", "title of a line alert")
+    // A ticker in the menu bar without the first place in the list.
+    let pin = parseConfig("menu_bar: nvda\ntickers:\n- AAPL\n- NVDA\n")
+    let ps = Store(); ps.config = pin; ps.quotes = ["AAPL": hq(1, 1, "USD"), "NVDA": hq(1, 2.5, "USD")]
+    precondition(pin.error == nil && ps.title == "NVDA +2.5%" && parseConfig(configText(pin)).menuBar == "NVDA", "menu bar ticker")
+    precondition(parseConfig("tickers:\n- AAPL\nmenu_bar: NVDA\n").error?.contains("line 3") == true, "menu bar ticker not in the list")
+    precondition(parseConfig("news: off\n").news == false && parseConfig("").news && parseConfig("news: maybe\n").error != nil && parseConfig(configText(parseConfig("news: off\n"))).news == false, "news option")
+    // The change today is against the close before, also when Yahoo leaves a daily close empty (2026-12-23, real NVDA numbers).
+    let daily = { (times: String, closes: String, price: Double, at: Int, today: Quote?) in
+        parse(Data(#"{"chart":{"result":[{"meta":{"regularMarketPrice":\#(price),"chartPreviousClose":1,"regularMarketTime":\#(at),"exchangeTimezoneName":"America/New_York"},"timestamp":[\#(times)],"indicators":{"quote":[{"close":[\#(closes)]}]}}]}}"#.utf8), today: today)!
+    }
+    let (mon, tue, wed) = (1_797_863_400, 1_797_949_800, 1_798_036_200)  // 09:30 in New York, 21 to 23 Dec 2026
+    let five = Quote(name: "", price: 138.82, base: 134.93, day: 0, change: 0, points: [], markers: [], session: Date(timeIntervalSince1970: Double(wed))..<Date(timeIntervalSince1970: Double(wed + 23_400)))
+    let dq = daily("\(mon),\(tue),\(wed)", "141.44,null,138.82", 138.82, wed + 9_000, five)
+    precondition(abs(dq.day - 2.883) < 0.001 && dq.points.map(\.p) == [141.44, 134.93, 138.82], "an empty close of the day before")
+    precondition(abs(daily("\(mon),\(tue),\(wed)", "100,110,121", 121, wed + 9_000, five).day - 10) < 1e-9, "all closes there: the 5-minute base is not used")
+    precondition(abs(daily("\(mon),\(tue),\(wed)", "100,110,null", 121, wed + 9_000, nil).day - 10) < 1e-9, "an empty bar of today (Tokyo)")
+    precondition(abs(daily("\(mon),\(tue)", "100,110", 110, wed + 1_000, nil).day - 10) < 1e-9, "a fund: its price is the last close, published a day later")
+    // News: web links only.
+    let nw = parseNews(Data(#"{"news":[{"title":"T","publisher":"P","link":"https://a.b/c","providerPublishTime":10},{"title":"X","link":"file:///etc/hosts","providerPublishTime":10}]}"#.utf8))
+    precondition(nw.map(\.title) == ["T"] && parseNews(Data("{}".utf8)).isEmpty, "news")
+    precondition(ago(t0, t0.addingTimeInterval(3540)) == "59m" && ago(t0, t0.addingTimeInterval(7300)) == "2h" && ago(t0, t0.addingTimeInterval(200_000)) == "2d", "age of a headline")
+    // Backoff: one burst counts once, the pause doubles, a good answer after the pause clears it.
+    var b = Backoff()
+    b.answer(429, t0); b.answer(429, t0); b.answer(200, t0); precondition(b.wait == 60 && b.until == t0.addingTimeInterval(60), "one burst")
+    b.answer(429, t0.addingTimeInterval(61)); precondition(b.wait == 120, "the pause doubles")
+    b.answer(200, t0.addingTimeInterval(200)); b.answer(429, t0.addingTimeInterval(201)); precondition(b.wait == 60, "a good answer clears it")
+    // The same through the real calls: a fake Yahoo refuses, and the next refresh sends nothing.
+    final class Refuse: URLProtocol {
+        static var times: [Date] = []
+        override class func canInit(with r: URLRequest) -> Bool { r.url?.host == "query1.finance.yahoo.com" }
+        override class func canonicalRequest(for r: URLRequest) -> URLRequest { r }
+        override func startLoading() {
+            DispatchQueue.main.async { Refuse.times.append(Date()) }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+    URLProtocol.registerClass(Refuse.self)
+    ps.loadQuotes(["A", "B", "C"])
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+    let sent = Refuse.times.count
+    precondition((1...3).contains(sent) && yahoo.until > Date(), "a refused call stops the rest of the refresh")
+    ps.loadQuotes(["A", "B", "C"])
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+    precondition(Refuse.times.count == sent, "no calls in the pause")
+    URLProtocol.unregisterClass(Refuse.self)
+    yahoo = Backoff()
     print("self-check ok")
     if !args.contains("live") { exit(0) }  // "--check live" also asks Yahoo: it needs the network and reads your config
 
@@ -1907,9 +2097,12 @@ if args.contains("--check") {
     if let e = cfg.error { print(e); exit(1) }
     var failed = cfg.tickers.isEmpty
     for t in cfg.tickers {
-        if let q = wait({ fetch(t.symbol, quoteRange(cfg.columns), "1d", done: $0) }) {
+        let day = wait({ fetch(t.symbol, "1d", "5m", done: $0) })
+        if let q = wait({ fetch(t.symbol, quoteRange(cfg.columns), "1d", today: day, done: $0) }) {
             let cells = cfg.columns.map { String(format: "%@ %+.2f%%", $0, columnChange($0, q) ?? .nan) }.joined(separator: "  ")
             print(String(format: "%@ %.2f  %@  %@", t.symbol, q.price, cells, q.name))
+            // Against the official close before. 0.15: the price moves between the two calls.
+            if let day, abs(q.day - (q.price / day.base - 1) * 100) > 0.15 { print(String(format: "  differs: Yahoo's close before gives %+.2f%%", (q.price / day.base - 1) * 100)); failed = true }
         } else { print("\(t.symbol) NO DATA"); failed = true }
     }
     do {
@@ -1917,12 +2110,13 @@ if args.contains("--check") {
         // A fixed US stock: for some exchanges (Tokyo) the base of Yahoo is the first bar of the range, and a fund has one price a day.
         let t = "AAPL"
         let codes = ["1D": "1d", "5D": "5d", "1M": "1mo", "3M": "3mo", "6M": "6mo", "YTD": "ytd", "1Y": "1y"]
-        if let all = wait({ fetch(t, quoteRange(["1Y"]), "1d", done: $0) }) {
+        let day = wait({ fetch(t, "1d", "5m", done: $0) })
+        if let day, let all = wait({ fetch(t, quoteRange(["1Y"]), "1d", today: day, done: $0) }) {
             for col in columnLabels {
                 let y = wait({ fetch(t, codes[col]!, "1d", done: $0) })
-                let ours = columnChange(col, all) ?? .nan, theirs = col == "1D" ? y?.day ?? .nan : y?.change ?? .nan
+                let ours = columnChange(col, all) ?? .nan, theirs = (col == "1D" ? day : y)?.change ?? .nan
                 print(String(format: "%@ column %@: %+.2f%%, Yahoo %+.2f%%", t, col, ours, theirs))
-                if !(abs(ours - theirs) <= 0.01) { print("  differs"); failed = true }
+                if !(abs(ours - theirs) <= 0.15) { print("  differs"); failed = true }
             }
         }
         let found = wait({ done in search("oracle") { done($0) } }) ?? []
@@ -1944,13 +2138,14 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     store.config = loadConfig()
     store.range = args.count > i + 2 ? args[i + 2] : store.config.range
     for t in store.symbols {
-        store.quotes[t] = wait({ fetch(t, quoteRange(store.config.columns), "1d", done: $0) })
         store.sparks[t] = wait({ fetch(t, "1d", "5m", done: $0) })
+        store.quotes[t] = wait({ fetch(t, quoteRange(store.config.columns), "1d", today: store.sparks[t], done: $0) })
     }
     store.updated = Date()
     if let t = store.symbols.first, let r = ranges.first(where: { $0.code == store.range }) {
         store.expanded = t
-        store.charts["\(t)|\(r.code)"] = wait({ fetch(t, r.code, r.interval, done: $0) })
+        if store.config.news { store.news[t] = wait({ fetchNews(t, done: $0) }).map { (Date(), $0) } }
+        store.charts["\(t)|\(r.code)"] = wait({ fetch(t, r.code, r.interval, today: store.sparks[t], done: $0) })
     }
     let png: Data? = MainActor.assumeIsolated {
         let renderer = ImageRenderer(content: PanelView(store: store))
