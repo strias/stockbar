@@ -189,8 +189,8 @@ func search(_ q: String, done: @escaping ([Found]) -> Void) {
     get(searchURL(q)) { done($0.map(parseSearch) ?? []) }
 }
 
-// The latest headlines about a ticker, from the same search endpoint. It has none for crypto and mutual funds.
-struct News { let title, publisher: String; let link: URL; let t: Date; var picture: URL? }
+// The latest headlines about a ticker, from the same search endpoint.
+struct News { let title, publisher: String; let link: URL; let t: Date; var picture: URL?; var id = ""; var summary = "" }
 
 func parseNews(_ data: Data) -> [News] {
     let news = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["news"] as? [[String: Any]] ?? []
@@ -201,13 +201,41 @@ func parseNews(_ data: Data) -> [News] {
         let sizes = (n["thumbnail"] as? [String: Any])?["resolutions"] as? [[String: Any]] ?? []
         let picture = sizes.filter { ($0["width"] as? Int ?? 0) >= 320 }.min { ($0["width"] as? Int ?? 0) < ($1["width"] as? Int ?? 0) }
             .flatMap { $0["url"] as? String }.flatMap(URL.init).flatMap { $0.scheme == "https" ? $0 : nil }
-        return News(title: title, publisher: n["publisher"] as? String ?? "", link: link, t: Date(timeIntervalSince1970: t), picture: picture)
+        return News(title: title, publisher: n["publisher"] as? String ?? "", link: link, t: Date(timeIntervalSince1970: t), picture: picture, id: n["uuid"] as? String ?? "")
     }
 }
 
 func fetchNews(_ symbol: String, done: @escaping ([News]?) -> Void) {
     let s = symbol.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? symbol
-    get(URL(string: "https://query1.finance.yahoo.com/v1/finance/search?q=\(s)&quotesCount=0&newsCount=3")!) { done($0.map(parseNews)) }
+    get(URL(string: "https://query1.finance.yahoo.com/v1/finance/search?q=\(s)&quotesCount=0&newsCount=3")!) { data in
+        guard let news = data.map(parseNews) else { return done(nil) }
+        get(URL(string: "https://feeds.finance.yahoo.com/rss/2.0/headline?s=\(s)&region=US&lang=en-US")!) { done(withFeed(news, $0.map(parseFeed) ?? [])) }
+    }
+}
+
+// The RSS feed of a ticker: it has a short summary of each article, but no picture and no name of the publisher.
+func parseFeed(_ data: Data) -> [News] {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+    let items = (try? XMLDocument(data: data, options: .nodeLoadExternalEntitiesNever).nodes(forXPath: "//item")) ?? []
+    return items.compactMap { i in
+        let text = { (k: String) in ((try? i.nodes(forXPath: k))?.first?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let link = URL(string: text("link")), link.scheme == "https", let t = f.date(from: text("pubDate")), !text("title").isEmpty else { return nil }
+        let summary = text("description").replacingOccurrences(of: "</?[A-Za-z][^>]*>", with: "", options: .regularExpression)  // some have <p>
+        return News(title: text("title"), publisher: (link.host ?? "").replacingOccurrences(of: "www.", with: ""), link: link, t: t, id: text("guid"), summary: summary)
+    }
+}
+
+// The headlines with their summaries. The search has no news for crypto, funds and some exchanges: there the feed gives the
+// headlines too, but not old ones (the newest for FXAIX was six months old).
+func withFeed(_ news: [News], _ feed: [News], _ now: Date = Date()) -> [News] {
+    if news.isEmpty { return Array(feed.filter { now.timeIntervalSince($0.t) < 30 * 86400 }.prefix(3)) }
+    return news.map { n in
+        var n = n
+        n.summary = feed.first { !n.id.isEmpty && $0.id == n.id }?.summary ?? ""
+        return n
+    }
 }
 
 func ago(_ t: Date, _ now: Date = Date()) -> String {
@@ -1158,6 +1186,7 @@ struct NewsCardView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(news.publisher).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 Text(news.title).font(.system(size: 17, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+                if !news.summary.isEmpty { Text(news.summary).font(.system(size: 12)).foregroundStyle(.primary.opacity(0.8)).lineLimit(5).fixedSize(horizontal: false, vertical: true) }
                 Text(ago(news.t) + " ago").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             .padding(14)
@@ -2191,6 +2220,18 @@ if args.contains("--check") {
     // News: web links only.
     let nw = parseNews(Data(#"{"news":[{"title":"T","publisher":"P","link":"https://a.b/c","providerPublishTime":10},{"title":"X","link":"file:///etc/hosts","providerPublishTime":10}]}"#.utf8))
     precondition(nw.map(\.title) == ["T"] && parseNews(Data("{}".utf8)).isEmpty, "news")
+    // The feed: summaries go to the article with the same id; without news from the search, its own headlines show.
+    let feed = parseFeed(Data("""
+    <rss><channel><title>Yahoo</title>
+    <item><title>T &amp; U</title><guid>1</guid><link>https://www.a.b/c</link><pubDate>Thu, 24 Dec 2026 15:07:21 +0000</pubDate><description>&lt;p&gt;S&amp;P up, P/E &lt; 20.&lt;/p&gt;</description></item>
+    <item><title>Old</title><guid>2</guid><link>https://a.b/d</link><pubDate>Thu, 07 May 2026 21:01:00 +0000</pubDate><description>x</description></item>
+    <item><title>Bad link</title><guid>3</guid><link>file:///etc/hosts</link><pubDate>Thu, 24 Dec 2026 15:07:21 +0000</pubDate><description>x</description></item>
+    </channel></rss>
+    """.utf8))
+    let feedNow = Date(timeIntervalSince1970: 1_798_131_600)  // 24 Dec 2026, 17:00 UTC
+    precondition(feed.map(\.title) == ["T & U", "Old"] && feed[0].summary == "S&P up, P/E < 20." && feed[0].publisher == "a.b" && ago(feed[0].t, feedNow) == "1h" && parseFeed(Data("no xml".utf8)).isEmpty, "feed")
+    let two = [News(title: "A", publisher: "P", link: feed[0].link, t: feed[0].t, id: "1"), News(title: "B", publisher: "P", link: feed[0].link, t: feed[0].t)]
+    precondition(withFeed(two, feed, feedNow).map(\.summary) == ["S&P up, P/E < 20.", ""] && withFeed(two, [], feedNow).count == 2 && withFeed([], feed, feedNow).map(\.title) == ["T & U"], "summaries")
     // The picture of the card: the smallest one that is wide enough, https only.
     let pic = { (sizes: String) in parseNews(Data(#"{"news":[{"title":"T","link":"https://a.b/c","providerPublishTime":10,"thumbnail":{"resolutions":[\#(sizes)]}}]}"#.utf8))[0].picture?.absoluteString }
     precondition(pic(#"{"url":"https://p/big","width":5119},{"url":"https://p/ok","width":640},{"url":"https://p/tiny","width":140}"#) == "https://p/ok" && pic(#"{"url":"https://p/tiny","width":140}"#) == nil && pic(#"{"url":"file:///p","width":640}"#) == nil, "news picture")
