@@ -222,7 +222,8 @@ func parseFeed(_ data: Data) -> [News] {
     return items.compactMap { i in
         let text = { (k: String) in ((try? i.nodes(forXPath: k))?.first?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let link = URL(string: text("link")), link.scheme == "https", let t = f.date(from: text("pubDate")), !text("title").isEmpty else { return nil }
-        let summary = text("description").replacingOccurrences(of: "</?[A-Za-z][^>]*>", with: "", options: .regularExpression)  // some have <p>
+        var summary = text("description").replacingOccurrences(of: "</?[A-Za-z][^>]*>", with: "", options: .regularExpression)  // some have <p>
+        if let end = summary.last, end.isLetter || end.isNumber || end == "," { summary += "…" }  // Yahoo cuts some at 100 characters, in a word
         return News(title: text("title"), publisher: (link.host ?? "").replacingOccurrences(of: "www.", with: ""), link: link, t: t, id: text("guid"), summary: summary)
     }
 }
@@ -2224,12 +2225,12 @@ if args.contains("--check") {
     let feed = parseFeed(Data("""
     <rss><channel><title>Yahoo</title>
     <item><title>T &amp; U</title><guid>1</guid><link>https://www.a.b/c</link><pubDate>Thu, 24 Dec 2026 15:07:21 +0000</pubDate><description>&lt;p&gt;S&amp;P up, P/E &lt; 20.&lt;/p&gt;</description></item>
-    <item><title>Old</title><guid>2</guid><link>https://a.b/d</link><pubDate>Thu, 07 May 2026 21:01:00 +0000</pubDate><description>x</description></item>
+    <item><title>Old</title><guid>2</guid><link>https://a.b/d</link><pubDate>Thu, 07 May 2026 21:01:00 +0000</pubDate><description>the State Stre</description></item>
     <item><title>Bad link</title><guid>3</guid><link>file:///etc/hosts</link><pubDate>Thu, 24 Dec 2026 15:07:21 +0000</pubDate><description>x</description></item>
     </channel></rss>
     """.utf8))
     let feedNow = Date(timeIntervalSince1970: 1_798_131_600)  // 24 Dec 2026, 17:00 UTC
-    precondition(feed.map(\.title) == ["T & U", "Old"] && feed[0].summary == "S&P up, P/E < 20." && feed[0].publisher == "a.b" && ago(feed[0].t, feedNow) == "1h" && parseFeed(Data("no xml".utf8)).isEmpty, "feed")
+    precondition(feed.map(\.title) == ["T & U", "Old"] && feed[0].summary == "S&P up, P/E < 20." && feed[1].summary == "the State Stre…" && feed[0].publisher == "a.b" && ago(feed[0].t, feedNow) == "1h" && parseFeed(Data("no xml".utf8)).isEmpty, "feed")
     let two = [News(title: "A", publisher: "P", link: feed[0].link, t: feed[0].t, id: "1"), News(title: "B", publisher: "P", link: feed[0].link, t: feed[0].t)]
     precondition(withFeed(two, feed, feedNow).map(\.summary) == ["S&P up, P/E < 20.", ""] && withFeed(two, [], feedNow).count == 2 && withFeed([], feed, feedNow).map(\.title) == ["T & U"], "summaries")
     // The picture of the card: the smallest one that is wide enough, https only.
