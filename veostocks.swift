@@ -190,14 +190,18 @@ func search(_ q: String, done: @escaping ([Found]) -> Void) {
 }
 
 // The latest headlines about a ticker, from the same search endpoint. It has none for crypto and mutual funds.
-struct News { let title, publisher: String; let link: URL; let t: Date }
+struct News { let title, publisher: String; let link: URL; let t: Date; var picture: URL? }
 
 func parseNews(_ data: Data) -> [News] {
     let news = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["news"] as? [[String: Any]] ?? []
     return news.compactMap { n in
         guard let title = n["title"] as? String, let t = n["providerPublishTime"] as? Double,
               let link = (n["link"] as? String).flatMap(URL.init), link.scheme == "https" else { return nil }  // the app opens it: web pages only
-        return News(title: title, publisher: n["publisher"] as? String ?? "", link: link, t: Date(timeIntervalSince1970: t))
+        // The smallest picture that is wide enough for the card. Yahoo has none for some articles.
+        let sizes = (n["thumbnail"] as? [String: Any])?["resolutions"] as? [[String: Any]] ?? []
+        let picture = sizes.filter { ($0["width"] as? Int ?? 0) >= 320 }.min { ($0["width"] as? Int ?? 0) < ($1["width"] as? Int ?? 0) }
+            .flatMap { $0["url"] as? String }.flatMap(URL.init).flatMap { $0.scheme == "https" ? $0 : nil }
+        return News(title: title, publisher: n["publisher"] as? String ?? "", link: link, t: Date(timeIntervalSince1970: t), picture: picture)
     }
 }
 
@@ -699,7 +703,13 @@ final class Store: ObservableObject {
     func loadChart() {
         guard let t = expanded, let r = ranges.first(where: { $0.code == range }) else { return }
         if config.news, news[t].map({ Date().timeIntervalSince($0.t) > 600 }) ?? true {
-            fetchNews(t) { n in DispatchQueue.main.async { if let n { self.news[t] = (Date(), n) } } }
+            fetchNews(t) { n in
+                DispatchQueue.main.async {
+                    guard let n else { return }
+                    self.news[t] = (Date(), n)
+                    n.compactMap(\.picture).forEach(NewsCard.shared.load)  // ready before the pointer gets there
+                }
+            }
         }
         let key = "\(t)|\(r.code)"
         failed.remove(key)
@@ -1032,6 +1042,133 @@ func pctCell(_ v: Double?) -> some View {
         .background((c ?? .clear).opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
 }
 
+// The card next to the panel while the pointer is on a headline: its picture and the full title. It is a window
+// of its own that ignores the mouse, so it takes no click and the panel does not cut it off.
+final class NewsCard {
+    static let shared = NewsCard()
+    private let window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    private let pictures = NSCache<NSURL, NSImage>()
+    private var loading: Set<URL> = []
+    private var current: URL?  // the article under the pointer
+    private var redraw: () -> Void = {}
+    private var watch: Timer?
+
+    private init() {
+        pictures.countLimit = 30  // about 1 MB each
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.ignoresMouseEvents = true
+        window.level = .popUpMenu
+        window.appearance = NSAppearance(named: .darkAqua)
+        NotificationCenter.default.addObserver(forName: NSPopover.willCloseNotification, object: nil, queue: .main) { [weak self] _ in self?.hide() }
+    }
+
+    // `row` is the place of the headline in the panel.
+    func show(_ n: News, _ row: CGRect) {
+        current = n.link
+        // A short wait: a pointer that only passes over the list shows and loads nothing.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard self.current == n.link, let panel = (NSApp.delegate as? App)?.popover.contentViewController?.view.window, panel.isVisible else { return }
+            // macOS can lose the event that the pointer left: without this check the card would stay.
+            self.watch?.invalidate()
+            self.watch = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+                let m = panel.mouseLocationOutsideOfEventStream  // from the bottom of the window; `row` is from its top
+                if !row.insetBy(dx: -3, dy: -3).contains(CGPoint(x: m.x, y: panel.frame.height - m.y)) { self.hide() }
+            }
+            let y = NSEvent.mouseLocation.y
+            self.redraw = { self.draw(n, panel, y) }
+            if let u = n.picture { self.load(u) }  // again, if the first try failed
+            self.redraw()
+        }
+    }
+
+    // One time for each picture; it stays in memory until the app quits or 30 newer ones replace it.
+    func load(_ u: URL) {
+        guard pictures.object(forKey: u as NSURL) == nil, loading.insert(u).inserted else { return }
+        get(u) { data in
+            let image = data.flatMap(smallPicture)
+            DispatchQueue.main.async {
+                self.loading.remove(u)
+                if let image { self.pictures.setObject(image, forKey: u as NSURL) }
+                if self.current != nil { self.redraw() }
+            }
+        }
+    }
+
+    // Only for the article that showed it: the pointer can enter the next headline before it leaves this one.
+    func hide(_ n: News? = nil) {
+        guard n == nil || n?.link == current else { return }
+        current = nil
+        redraw = {}
+        watch?.invalidate()
+        window.orderOut(nil)
+    }
+
+    private func draw(_ n: News, _ panel: NSWindow, _ y: CGFloat) {
+        let host = NSHostingView(rootView: NewsCardView(news: n, image: n.picture.flatMap { pictures.object(forKey: $0 as NSURL) }, loading: n.picture.map(loading.contains) ?? false))
+        window.contentView = host
+        let size = host.fittingSize, screen = (panel.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        window.setFrame(cardFrame(size, panel.frame, screen, y), display: true)
+        window.orderFrontRegardless()
+        window.invalidateShadow()
+    }
+}
+
+// Left of the panel, or right of it when the left side has less room; never off the screen.
+func cardFrame(_ size: CGSize, _ panel: CGRect, _ screen: CGRect, _ y: CGFloat) -> CGRect {
+    let left = panel.minX - screen.minX >= screen.maxX - panel.maxX
+    let x = left ? panel.minX - size.width - 6 : panel.maxX + 6
+    return CGRect(x: max(screen.minX, min(x, screen.maxX - size.width)), y: max(screen.minY, min(y - size.height / 2, screen.maxY - size.height)),
+                  width: size.width, height: size.height)
+}
+
+// News pictures can be 5000 pixels wide: this decodes a small copy, not the full picture.
+func smallPicture(_ data: Data) -> NSImage? {
+    let o = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 640] as CFDictionary
+    return CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, o) }.map { NSImage(cgImage: $0, size: .zero) }
+}
+
+struct NewsRow: View {
+    let news: News
+    @State private var frame = CGRect.zero
+    var body: some View {
+        Button { NSWorkspace.shared.open(news.link) } label: {
+            HStack(spacing: 8) {
+                Text(news.title).lineLimit(1)
+                Spacer(minLength: 0)
+                Text("\(news.publisher) · \(ago(news.t))").foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            }
+            .font(.system(size: 11)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+        .onHover { $0 ? NewsCard.shared.show(news, frame) : NewsCard.shared.hide(news) }
+    }
+}
+
+struct NewsCardView: View {
+    let news: News, image: NSImage?, loading: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if image != nil || loading {
+                Color.white.opacity(0.06).frame(height: 190)
+                    .overlay { if let image { Image(nsImage: image).resizable().scaledToFill() } }
+                    .clipped()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(news.publisher).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                Text(news.title).font(.system(size: 17, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+                Text(ago(news.t) + " ago").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .padding(14)
+        }
+        .frame(width: 320, alignment: .leading)
+        .background(Color(red: 0.13, green: 0.13, blue: 0.15))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.15)))
+    }
+}
+
 struct RowView: View {
     @ObservedObject var store: Store
     let symbol: String
@@ -1124,15 +1261,7 @@ struct RowView: View {
                 if store.config.news, let news = store.news[symbol]?.items, !news.isEmpty {
                     VStack(spacing: 6) {
                         ForEach(news.indices, id: \.self) { k in
-                            Button { NSWorkspace.shared.open(news[k].link) } label: {
-                                HStack(spacing: 8) {
-                                    Text(news[k].title).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                    Text("\(news[k].publisher) · \(ago(news[k].t))").foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                                }
-                                .font(.system(size: 11)).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).help(news[k].title)
+                            NewsRow(news: news[k])
                         }
                     }
                 }
@@ -2062,6 +2191,13 @@ if args.contains("--check") {
     // News: web links only.
     let nw = parseNews(Data(#"{"news":[{"title":"T","publisher":"P","link":"https://a.b/c","providerPublishTime":10},{"title":"X","link":"file:///etc/hosts","providerPublishTime":10}]}"#.utf8))
     precondition(nw.map(\.title) == ["T"] && parseNews(Data("{}".utf8)).isEmpty, "news")
+    // The picture of the card: the smallest one that is wide enough, https only.
+    let pic = { (sizes: String) in parseNews(Data(#"{"news":[{"title":"T","link":"https://a.b/c","providerPublishTime":10,"thumbnail":{"resolutions":[\#(sizes)]}}]}"#.utf8))[0].picture?.absoluteString }
+    precondition(pic(#"{"url":"https://p/big","width":5119},{"url":"https://p/ok","width":640},{"url":"https://p/tiny","width":140}"#) == "https://p/ok" && pic(#"{"url":"https://p/tiny","width":140}"#) == nil && pic(#"{"url":"file:///p","width":640}"#) == nil, "news picture")
+    let scr = CGRect(x: 0, y: 0, width: 1500, height: 900), card = CGSize(width: 320, height: 300)
+    precondition(cardFrame(card, CGRect(x: 800, y: 100, width: 600, height: 700), scr, 400).origin == CGPoint(x: 474, y: 250)
+        && cardFrame(card, CGRect(x: 100, y: 100, width: 600, height: 700), scr, 20).origin == CGPoint(x: 706, y: 0)
+        && cardFrame(card, CGRect(x: 100, y: 100, width: 1300, height: 700), scr, 890).origin == CGPoint(x: 0, y: 600), "the card stays on the screen")
     precondition(ago(t0, t0.addingTimeInterval(3540)) == "59m" && ago(t0, t0.addingTimeInterval(7300)) == "2h" && ago(t0, t0.addingTimeInterval(200_000)) == "2d", "age of a headline")
     // Backoff: one burst counts once, the pause doubles, a good answer after the pause clears it.
     var b = Backoff()

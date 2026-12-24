@@ -25,7 +25,7 @@ VeoStocks was named **stockbar** before version 1.6.0. It is the same app: [how 
 - Change everything in a Settings window, with a ticker search. No need to edit a file.
 - Get a macOS notification when a price crosses a level, or when a stock moves a lot in one day. The bell on a price line in Settings notifies you when the price crosses that line.
 - Stocks, ETFs, mutual funds, indices, crypto and currencies: any symbol that Yahoo Finance knows. If your list has prices in more than one currency, each row shows its currency.
-- Read the three latest headlines under an open chart. A click opens the article in your browser. Turn them off with `news: off`.
+- Read the three latest headlines under an open chart. Point at one for a card with its picture and full title; a click opens the article in your browser. Turn them off with `news: off`.
 - When a newer version is out, the panel and the gear menu show **Get version …**.
 
 ## Install
@@ -103,7 +103,7 @@ news: on
 - **The change today** is against the close before, the same as Yahoo Finance.
 - **Many tickers.** The app spreads its calls to Yahoo. If Yahoo refuses because of too many calls, the app stops its refreshes for 1 minute, then 2, 4 and up to 60. When the list is higher than the screen, the rows scroll.
 - **Data source.** Prices, dividends and headlines come from public endpoints of Yahoo Finance. There are no headlines for crypto and mutual funds. It is not an official API and it can change or stop. This project is not affiliated with Yahoo.
-- **Privacy.** The app sends Yahoo your ticker symbols and the text you type in the ticker search, and nothing else. One time a day it asks GitHub for the number of the latest version; it sends nothing about you. It collects nothing. Your holdings, lines, events and alerts stay on your Mac. [Privacy details](https://santiagotrias.com/veostocks/#privacy).
+- **Privacy.** The app sends Yahoo your ticker symbols and the text you type in the ticker search, and nothing else. When you open a chart, it loads the pictures of the headlines from the addresses that Yahoo gives, which can be servers of a publisher; `news: off` stops that. One time a day it asks GitHub for the number of the latest version; it sends nothing about you. It collects nothing. Your holdings, lines, events and alerts stay on your Mac. [Privacy details](https://santiagotrias.com/veostocks/#privacy).
 - **Alerts need the Mac awake.** VeoStocks checks at each refresh. After sleep it checks at the next refresh, so an alert can be late but it is not lost.
 - **Not financial advice.** The numbers can be late or wrong. Do not trade on them.
 
